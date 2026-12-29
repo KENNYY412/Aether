@@ -41,10 +41,7 @@ struct FullPlayerView: View {
 
     var body: some View {
         GeometryReader { geo in
-            ZStack {
-                // Full edge-to-edge ambient background derived from cover art
-                ambientBackdrop
-
+            Group {
                 if let track = player.currentTrack {
                     ScrollView(showsIndicators: false) {
                         VStack(spacing: 0) {
@@ -52,14 +49,16 @@ struct FullPlayerView: View {
                             mainPlayerPage(track: track, size: geo.size)
                                 .frame(width: geo.size.width, height: geo.size.height)
 
-                            // BELOW THE FOLD (revealed by scrolling slightly down):
+                            // BELOW THE FOLD (hidden past the bottom safe area until user scrolls down):
                             // Optional live mini-lyrics card + clean bottom dock
                             belowFoldSection(track: track)
                                 .padding(.horizontal, 22)
-                                .padding(.top, 4)
+                                .padding(.top, max(26, geo.safeAreaInsets.bottom + 18))
                                 .padding(.bottom, 44)
                         }
+                        .frame(width: geo.size.width)
                     }
+                    .frame(width: geo.size.width, height: geo.size.height)
                     .task(id: track.id) {
                         await loadInlineLyricsIfNeeded(for: track)
                     }
@@ -70,7 +69,15 @@ struct FullPlayerView: View {
                         Button("Закрыть") { dismiss() }
                             .foregroundStyle(settings.accentColor)
                     }
+                    .frame(width: geo.size.width, height: geo.size.height)
                 }
+            }
+            .background {
+                ambientBackdrop(
+                    width: geo.size.width,
+                    height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+                )
+                .ignoresSafeArea()
             }
         }
         .sheet(isPresented: $showLyricsSheet) {
@@ -115,13 +122,13 @@ struct FullPlayerView: View {
 
     // MARK: - Full-Screen Ambient Backdrop
 
-    private var ambientBackdrop: some View {
+    private func ambientBackdrop(width: CGFloat, height: CGFloat) -> some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            Color.black
 
             if let track = player.currentTrack {
                 CachedAsyncImage(urlString: track.coverURLLarge ?? track.coverURL, cornerRadius: 0)
-                    .ignoresSafeArea()
+                    .frame(width: width, height: height)
                     .blur(radius: 84)
                     .scaleEffect(1.25)
                     .opacity(0.45)
@@ -136,8 +143,9 @@ struct FullPlayerView: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .ignoresSafeArea()
         }
+        .frame(width: width, height: height)
+        .clipped()
     }
 
     // MARK: - Main Player Page (100% viewport height, clean like Screenshot #3)

@@ -47,10 +47,27 @@ struct TrackRowView: View {
                     .foregroundStyle(isCurrent ? settings.accentColor : (track.available ? Theme.foreground : Theme.foregroundFaint))
                     .lineLimit(1)
 
-                Text(track.artistNames)
-                    .font(.caption)
-                    .foregroundStyle(Theme.foregroundDim)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    if appState.hasUncensoredVersion(track) {
+                        Text("без цензуры")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Theme.censorForeground)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Theme.censorBackground)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .stroke(Theme.censorForeground.opacity(0.28), lineWidth: 0.6)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .fixedSize()
+                    }
+
+                    Text(track.artistNames)
+                        .font(.caption)
+                        .foregroundStyle(Theme.foregroundDim)
+                        .lineLimit(1)
+                }
             }
 
             Spacer(minLength: 8)

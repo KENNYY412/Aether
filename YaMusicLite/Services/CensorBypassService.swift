@@ -108,6 +108,11 @@ actor CensorBypassService {
         return trackMap[baseId] != nil
     }
 
+    func allTrackIDs() async -> Set<String> {
+        await ensureLoaded()
+        return Set(trackMap.keys)
+    }
+
     func clearCache() {
         trackMap.removeAll()
         loaded = false

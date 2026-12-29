@@ -1,8 +1,11 @@
 import SwiftUI
+import UIKit
 
 struct MiniPlayerBar: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: AudioPlayerService
+
+    @State private var dragOffset: CGFloat = 0
 
     private var progressFraction: Double {
         guard player.duration > 0 else { return 0 }
@@ -94,6 +97,7 @@ struct MiniPlayerBar: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
+                .offset(x: dragOffset)
             }
             .frame(height: 56)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -106,6 +110,30 @@ struct MiniPlayerBar: View {
             .onTapGesture {
                 appState.showFullPlayer = true
             }
+            .gesture(
+                DragGesture(minimumDistance: 18, coordinateSpace: .local)
+                    .onChanged { value in
+                        guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                        dragOffset = max(-52, min(52, value.translation.width * 0.45))
+                    }
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        let predicted = value.predictedEndTranslation.width
+                        if abs(dx) > abs(dy) && (abs(dx) > 40 || abs(predicted) > 90) {
+                            let feedback = UIImpactFeedbackGenerator(style: .medium)
+                            feedback.impactOccurred()
+                            if dx < 0 {
+                                Task { await player.previous(forceTrackSwitch: true) }
+                            } else {
+                                Task { await player.next(autoFinished: false) }
+                            }
+                        }
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
+                            dragOffset = 0
+                        }
+                    }
+            )
         }
     }
 }

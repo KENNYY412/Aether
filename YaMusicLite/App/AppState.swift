@@ -30,6 +30,7 @@ final class AppState: ObservableObject {
     // Library state
     @Published var likedTrackIDs: Set<String> = []
     @Published var dislikedTrackIDs: Set<String> = []
+    @Published var censorBypassTrackIDs: Set<String> = []
     @Published var likedTracks: [YMTrack] = []
     @Published var playlists: [YMPlaylist] = []
     @Published var isLoadingLibrary: Bool = false
@@ -95,6 +96,7 @@ final class AppState: ObservableObject {
         } catch {
             // Keep token if offline so user doesn't lose login on bad network.
             isAuthenticated = true
+            await loadCensorBypassList()
             showToast("Офлайн-режим: \(error.localizedDescription)")
         }
     }
@@ -148,7 +150,18 @@ final class AppState: ObservableObject {
     func loadInitialData() async {
         async let homeTask: Void = refreshHome()
         async let libTask: Void = refreshLibrary()
-        _ = await (homeTask, libTask)
+        async let censorTask: Void = loadCensorBypassList()
+        _ = await (homeTask, libTask, censorTask)
+    }
+
+    func loadCensorBypassList() async {
+        let ids = await CensorBypassService.shared.allTrackIDs()
+        censorBypassTrackIDs = ids
+    }
+
+    func hasUncensoredVersion(_ track: YMTrack) -> Bool {
+        guard settings.censorBypassEnabled else { return false }
+        return censorBypassTrackIDs.contains(track.baseId) || censorBypassTrackIDs.contains(track.id)
     }
 
     func refreshHome() async {

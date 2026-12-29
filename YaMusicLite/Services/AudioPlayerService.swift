@@ -427,8 +427,8 @@ final class AudioPlayerService: ObservableObject {
         seek(to: 0)
     }
 
-    func previous() async {
-        if currentTime > 3.0 {
+    func previous(forceTrackSwitch: Bool = false) async {
+        if !forceTrackSwitch && currentTime > 3.0 {
             seek(to: 0)
             return
         }
