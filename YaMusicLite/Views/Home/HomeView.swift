@@ -48,6 +48,7 @@ struct HomeView: View {
             .sheet(isPresented: $showWaveSettings) {
                 WaveSettingsSheet(info: appState.stationInfo)
                     .environmentObject(appState)
+                    .environmentObject(settings)
             }
             .sheet(isPresented: $showCustomizeSheet) {
                 HomeCustomizeSheet()
@@ -120,10 +121,12 @@ struct HomeView: View {
             WaveVisualizerView(
                 style: settings.waveVisualStyle,
                 accentColor: settings.accentColor,
+                accentForegroundColor: settings.accentForegroundColor,
                 activeTitle: player.isWave ? player.stationName : "Моя волна",
                 subtitle: waveSubtitle,
                 isWavePlaying: isMyWaveActive && player.isPlaying,
                 isLoading: isMyWaveActive && player.isLoadingTrack,
+                isVisible: appState.selectedTab == .home && !appState.showFullPlayer,
                 onPlayToggle: {
                     if isMyWaveActive && player.currentTrack != nil {
                         player.togglePlayPause()
@@ -270,6 +273,7 @@ struct HomeView: View {
                     Spacer(minLength: 4)
                 }
                 .padding(6)
+                .frame(height: 56)
                 .background(Theme.surface)
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)

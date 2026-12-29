@@ -6,6 +6,7 @@ actor AudioDiskCache {
     private let fileManager = FileManager.default
     private let directory: URL
     private var activeDownloads: Set<String> = []
+    private static let knownExtensions = ["mp3", "m4a", "flac", "aac", "wav", "ogg"]
 
     private init() {
         let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -16,20 +17,77 @@ actor AudioDiskCache {
     }
 
     func cachedFileURL(trackId: String, quality: YMAudioQuality) -> URL? {
-        let prefix = safeFilename("\(trackId)_\(quality.rawValue).")
-        guard let files = try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
-            return nil
+        let baseId = trackId.split(separator: ":").first.map(String.init) ?? trackId
+        let basePrefix = safeFilename("\(baseId)_\(quality.rawValue)")
+        let legacyPrefix = safeFilename("\(trackId)_\(quality.rawValue)")
+
+        for prefix in [basePrefix, legacyPrefix] {
+            for ext in Self.knownExtensions {
+                let candidate = directory.appendingPathComponent("\(prefix).\(ext)")
+                if fileManager.fileExists(atPath: candidate.path) {
+                    let size = (try? candidate.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                    if size > 4096 {
+                        try? fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: candidate.path)
+                        return candidate
+                    } else {
+                        try? fileManager.removeItem(at: candidate)
+                    }
+                }
+            }
         }
-        guard let match = files.first(where: { $0.lastPathComponent.hasPrefix(prefix) }) else {
-            return nil
+        return nil
+    }
+
+    func cachedCensorFileURL(trackId: String) -> (url: URL, codec: String)? {
+        let baseId = trackId.split(separator: ":").first.map(String.init) ?? trackId
+        let prefix = safeFilename("censor_\(baseId)")
+        for ext in Self.knownExtensions {
+            let candidate = directory.appendingPathComponent("\(prefix).\(ext)")
+            if fileManager.fileExists(atPath: candidate.path) {
+                let size = (try? candidate.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                if size > 4096 {
+                    try? fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: candidate.path)
+                    let codec = (ext == "m4a") ? "aac" : ext
+                    return (candidate, codec)
+                } else {
+                    try? fileManager.removeItem(at: candidate)
+                }
+            }
         }
-        let size = (try? match.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        guard size > 4096 else {
-            try? fileManager.removeItem(at: match)
-            return nil
+        return nil
+    }
+
+    /// Downloads an extensionless FckCensorData track, detects its real container from magic bytes,
+    /// writes it locally with the proper file extension so iOS AVPlayer decodes it reliably, and returns it.
+    func downloadAndCacheCensorAudio(
+        from remoteURL: URL,
+        trackId: String,
+        maxBytes: UInt64
+    ) async throws -> (url: URL, codec: String) {
+        if let hit = cachedCensorFileURL(trackId: trackId) {
+            return hit
         }
-        try? fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: match.path)
-        return match
+
+        var request = URLRequest(url: remoteURL)
+        request.timeoutInterval = 20
+        request.setValue("YaMusicLite/1.0", forHTTPHeaderField: "User-Agent")
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              data.count > 4096 else {
+            throw YMAPIError.network("Не удалось загрузить трек без цензуры")
+        }
+
+        let detected = CensorBypassService.detectAudioFormat(from: data)
+        let baseId = trackId.split(separator: ":").first.map(String.init) ?? trackId
+        let targetURL = directory.appendingPathComponent(safeFilename("censor_\(baseId).\(detected.ext)"))
+
+        try data.write(to: targetURL, options: .atomic)
+        Task.detached(priority: .utility) { [weak self] in
+            await self?.enforceLimit(maxBytes: maxBytes)
+        }
+        return (targetURL, detected.codec)
     }
 
     func cacheAudioInBackground(
@@ -39,7 +97,8 @@ actor AudioDiskCache {
         codec: String,
         maxBytes: UInt64
     ) {
-        let key = "\(trackId)_\(quality.rawValue)"
+        let baseId = trackId.split(separator: ":").first.map(String.init) ?? trackId
+        let key = "\(baseId)_\(quality.rawValue)"
         guard !activeDownloads.contains(key) else { return }
         if cachedFileURL(trackId: trackId, quality: quality) != nil { return }
 
@@ -134,7 +193,7 @@ actor AudioDiskCache {
             return "flac"
         }
         let pathExt = url.pathExtension.lowercased()
-        if ["mp3", "m4a", "aac", "flac"].contains(pathExt) {
+        if Self.knownExtensions.contains(pathExt) {
             return pathExt
         }
         return "mp3"

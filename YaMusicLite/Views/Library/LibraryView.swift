@@ -3,6 +3,7 @@ import SwiftUI
 struct LibraryView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: AudioPlayerService
+    @EnvironmentObject private var settings: SettingsStore
 
     @State private var path = NavigationPath()
 
@@ -10,64 +11,67 @@ struct LibraryView: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    // Liked Tracks Card
-                    Button {
-                        path.append(AppRoute.likedTracks)
-                    } label: {
-                        HStack(spacing: 14) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [Theme.accent, Color(hex: 0xC99700)],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
+                    // Liked Tracks Card (sibling Play button so hit-testing never conflicts)
+                    HStack(spacing: 14) {
+                        Button {
+                            path.append(AppRoute.likedTracks)
+                        } label: {
+                            HStack(spacing: 14) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(
+                                            LinearGradient(
+                                                colors: [settings.accentColor, settings.accentColor.opacity(0.72)],
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            )
                                         )
-                                    )
-                                    .frame(width: 58, height: 58)
-                                Image(systemName: "heart.fill")
-                                    .font(.title2)
-                                    .foregroundStyle(Color.black)
-                            }
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Мне нравится")
-                                    .font(.headline)
-                                    .foregroundStyle(Theme.foreground)
-                                Text("\(max(appState.likedTrackIDs.count, appState.likedTracks.count)) треков")
-                                    .font(.subheadline)
-                                    .foregroundStyle(Theme.foregroundDim)
-                            }
-
-                            Spacer()
-
-                            if !appState.likedTracks.isEmpty {
-                                Button {
-                                    Task { await player.play(tracks: appState.likedTracks, startIndex: 0) }
-                                } label: {
-                                    Image(systemName: "play.fill")
-                                        .font(.subheadline)
-                                        .foregroundStyle(Color.black)
-                                        .frame(width: 36, height: 36)
-                                        .background(Theme.accent)
-                                        .clipShape(Circle())
+                                        .frame(width: 58, height: 58)
+                                    Image(systemName: "heart.fill")
+                                        .font(.title2)
+                                        .foregroundStyle(settings.accentForegroundColor)
                                 }
-                                .buttonStyle(.plain)
-                            }
 
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundStyle(Theme.foregroundFaint)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Мне нравится")
+                                        .font(.headline)
+                                        .foregroundStyle(Theme.foreground)
+                                    Text("\(max(appState.likedTrackIDs.count, appState.likedTracks.count)) треков")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Theme.foregroundDim)
+                                }
+
+                                Spacer()
+                            }
+                            .contentShape(Rectangle())
                         }
-                        .padding(14)
-                        .background(Theme.surface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Theme.radiusLarge, style: .continuous)
-                                .stroke(Theme.line, lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusLarge, style: .continuous))
+                        .buttonStyle(.plain)
+
+                        if !appState.likedTracks.isEmpty {
+                            Button {
+                                Task { await player.play(tracks: appState.likedTracks, startIndex: 0) }
+                            } label: {
+                                Image(systemName: "play.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(settings.accentForegroundColor)
+                                    .frame(width: 36, height: 36)
+                                    .background(settings.accentColor)
+                                    .clipShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(Theme.foregroundFaint)
                     }
-                    .buttonStyle(.plain)
+                    .padding(14)
+                    .background(Theme.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Theme.radiusLarge, style: .continuous)
+                            .stroke(Theme.line, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusLarge, style: .continuous))
 
                     // Playlists
                     VStack(alignment: .leading, spacing: 12) {
@@ -75,7 +79,7 @@ struct LibraryView: View {
 
                         if appState.isLoadingLibrary && appState.playlists.isEmpty {
                             HStack {
-                                ProgressView().tint(Theme.accent)
+                                ProgressView().tint(settings.accentColor)
                                 Text("Загружаем медиатеку...")
                                     .font(.subheadline)
                                     .foregroundStyle(Theme.foregroundDim)

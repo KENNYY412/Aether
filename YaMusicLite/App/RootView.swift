@@ -2,7 +2,6 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject private var appState: AppState
-    @EnvironmentObject private var player: AudioPlayerService
     @EnvironmentObject private var settings: SettingsStore
 
     var body: some View {

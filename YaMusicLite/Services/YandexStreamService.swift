@@ -54,14 +54,15 @@ actor YandexStreamService {
             }
         }
 
-        let cacheKey = "\(trackId):\(quality.rawValue)"
+        let baseId = trackId.split(separator: ":").first.map(String.init) ?? trackId
+        let cacheKey = "\(baseId):\(quality.rawValue)"
         let now = Date()
         cache = cache.filter { now.timeIntervalSince($0.value.savedAt) < Self.cacheTTL }
         if let hit = cache[cacheKey] {
             return hit.info
         }
 
-        let fresh = try await fetchFreshStream(trackId: trackId, quality: quality, token: token)
+        let fresh = try await fetchFreshStream(trackId: baseId, quality: quality, token: token)
         cache[cacheKey] = CachedEntry(info: fresh, savedAt: now)
         if cache.count > 24, let oldestKey = cache.min(by: { $0.value.savedAt < $1.value.savedAt })?.key {
             cache.removeValue(forKey: oldestKey)
@@ -69,10 +70,16 @@ actor YandexStreamService {
         return fresh
     }
 
+    func invalidateCache(for trackId: String) {
+        let baseId = trackId.split(separator: ":").first.map(String.init) ?? trackId
+        cache = cache.filter { !$0.key.hasPrefix("\(baseId):") }
+    }
+
     private func fetchFreshStream(trackId: String, quality: YMAudioQuality, token: String) async throws -> YMStreamInfo {
         if quality == .lossless {
             var fallback: YMStreamInfo?
-            for (index, pair) in probeOrder().enumerated() {
+            var errorCount = 0
+            for pair in probeOrder() {
                 do {
                     let info = try await streamFileInfo(
                         trackId: trackId,
@@ -91,8 +98,9 @@ actor YandexStreamService {
                 } catch YMAPIError.unauthorized {
                     throw YMAPIError.unauthorized
                 } catch {
-                    if index == 0 {
-                        continue
+                    errorCount += 1
+                    if errorCount >= 2 {
+                        break
                     }
                 }
             }

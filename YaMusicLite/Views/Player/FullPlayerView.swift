@@ -1,4 +1,12 @@
 import SwiftUI
+import UIKit
+
+private struct PlayerScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
 
 struct FullPlayerView: View {
     @EnvironmentObject private var appState: AppState
@@ -6,8 +14,6 @@ struct FullPlayerView: View {
     @EnvironmentObject private var settings: SettingsStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var isScrubbing = false
-    @State private var scrubValue: Double = 0
     @State private var showLyricsSheet = false
     @State private var showQueueSheet = false
     @State private var showSleepSheet = false
@@ -16,28 +22,8 @@ struct FullPlayerView: View {
     @State private var showTrackInfoSheet = false
 
     @State private var inlineLyrics: YMLyrics?
-
-    private var effectiveDuration: Double {
-        max(1, player.duration > 0 ? player.duration : (player.currentTrack?.durationSeconds ?? 1))
-    }
-
-    private var displayedTime: Double {
-        isScrubbing ? scrubValue : player.currentTime
-    }
-
-    private var activeLyricIndex: Int? {
-        guard let inlineLyrics, inlineLyrics.synced else { return nil }
-        let currentMs = Int64(player.currentTime * 1000)
-        var matched: Int?
-        for (idx, line) in inlineLyrics.lines.enumerated() {
-            if line.timeMs <= currentMs + 250 {
-                matched = idx
-            } else {
-                break
-            }
-        }
-        return matched
-    }
+    @State private var dismissDragOffset: CGFloat = 0
+    @State private var hasTriggeredSwipeDismiss = false
 
     var body: some View {
         GeometryReader { geo in
@@ -45,6 +31,15 @@ struct FullPlayerView: View {
                 if let track = player.currentTrack {
                     ScrollView(showsIndicators: false) {
                         VStack(spacing: 0) {
+                            // Top anchor to measure pull-down overscroll for swipe-to-dismiss
+                            GeometryReader { anchorGeo in
+                                Color.clear.preference(
+                                    key: PlayerScrollOffsetKey.self,
+                                    value: anchorGeo.frame(in: .named("playerScroll")).minY
+                                )
+                            }
+                            .frame(height: 0)
+
                             // PAGE 1 (exact screen height): Clean, distraction-free player only
                             mainPlayerPage(track: track, size: geo.size)
                                 .frame(width: geo.size.width, height: geo.size.height)
@@ -58,8 +53,18 @@ struct FullPlayerView: View {
                         }
                         .frame(width: geo.size.width)
                     }
+                    .coordinateSpace(name: "playerScroll")
+                    .onPreferenceChange(PlayerScrollOffsetKey.self) { minY in
+                        // Pulling down past the top edge smoothly collapses the player
+                        if minY > 72 && !hasTriggeredSwipeDismiss {
+                            hasTriggeredSwipeDismiss = true
+                            let feedback = UIImpactFeedbackGenerator(style: .light)
+                            feedback.impactOccurred()
+                            dismiss()
+                        }
+                    }
                     .frame(width: geo.size.width, height: geo.size.height)
-                    .task(id: track.id) {
+                    .task(id: "\(track.id)_\(settings.showPlayerMiniLyrics)") {
                         await loadInlineLyricsIfNeeded(for: track)
                     }
                 } else {
@@ -73,12 +78,16 @@ struct FullPlayerView: View {
                 }
             }
             .background {
-                ambientBackdrop(
+                PlayerAmbientBackdrop(
+                    coverURL: player.currentTrack?.coverURL,
+                    dominantColor: player.dominantColor,
                     width: geo.size.width,
                     height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
                 )
                 .ignoresSafeArea()
             }
+            .offset(y: dismissDragOffset)
+            .clipShape(RoundedRectangle(cornerRadius: dismissDragOffset > 4 ? 28 : 0, style: .continuous))
         }
         .sheet(isPresented: $showLyricsSheet) {
             if let track = player.currentTrack {
@@ -92,10 +101,12 @@ struct FullPlayerView: View {
             QueueSheetView()
                 .environmentObject(appState)
                 .environmentObject(player)
+                .environmentObject(settings)
         }
         .sheet(isPresented: $showSleepSheet) {
             SleepTimerSheetView()
                 .environmentObject(player)
+                .environmentObject(settings)
         }
         .sheet(isPresented: $showSimilarSheet) {
             if let track = player.currentTrack {
@@ -109,6 +120,7 @@ struct FullPlayerView: View {
             if let track = player.currentTrack {
                 AddToPlaylistSheetView(track: track)
                     .environmentObject(appState)
+                    .environmentObject(settings)
             }
         }
         .sheet(isPresented: $showTrackInfoSheet) {
@@ -116,55 +128,57 @@ struct FullPlayerView: View {
                 TrackInfoSheetView(track: track)
                     .environmentObject(appState)
                     .environmentObject(player)
+                    .environmentObject(settings)
             }
         }
-    }
-
-    // MARK: - Full-Screen Ambient Backdrop
-
-    private func ambientBackdrop(width: CGFloat, height: CGFloat) -> some View {
-        ZStack {
-            Color.black
-
-            if let track = player.currentTrack {
-                CachedAsyncImage(urlString: track.coverURLLarge ?? track.coverURL, cornerRadius: 0)
-                    .frame(width: width, height: height)
-                    .blur(radius: 84)
-                    .scaleEffect(1.25)
-                    .opacity(0.45)
-            }
-
-            LinearGradient(
-                colors: [
-                    player.dominantColor.opacity(0.42),
-                    Color.black.opacity(0.55),
-                    Color.black.opacity(0.92)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        .frame(width: width, height: height)
-        .clipped()
     }
 
     // MARK: - Main Player Page (100% viewport height, clean like Screenshot #3)
 
     private func mainPlayerPage(track: YMTrack, size: CGSize) -> some View {
-        let artworkSize = min(size.width - 48, max(240, size.height * 0.42))
+        let artworkSize = min(size.width - 48, max(200, size.height * 0.40))
 
         return VStack(spacing: 0) {
-            topHeaderBar(track: track)
-                .padding(.top, 10)
+            // Subtle top grabber bar + header with direct swipe-down gesture
+            VStack(spacing: 6) {
+                Capsule()
+                    .fill(Color.white.opacity(0.28))
+                    .frame(width: 36, height: 4)
+                    .padding(.top, 8)
 
-            Spacer(minLength: 12)
+                topHeaderBar(track: track)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                    .onChanged { value in
+                        let dy = value.translation.height
+                        if dy > 0 && dy > abs(value.translation.width) {
+                            dismissDragOffset = dy
+                        }
+                    }
+                    .onEnded { value in
+                        let dy = value.translation.height
+                        let predicted = value.predictedEndTranslation.height
+                        if dy > 85 || predicted > 180 {
+                            hasTriggeredSwipeDismiss = true
+                            dismiss()
+                        } else {
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                                dismissDragOffset = 0
+                            }
+                        }
+                    }
+            )
+
+            Spacer(minLength: 10)
 
             // Artwork
             CachedAsyncImage(urlString: track.coverURLLarge ?? track.coverURL, cornerRadius: 20)
                 .frame(width: artworkSize, height: artworkSize)
                 .shadow(color: .black.opacity(0.6), radius: 28, y: 14)
 
-            Spacer(minLength: 20)
+            Spacer(minLength: 18)
 
             // Track Title + Artist + Like / Dislike
             HStack(alignment: .center, spacing: 12) {
@@ -216,37 +230,17 @@ struct FullPlayerView: View {
             }
             .padding(.horizontal, 24)
 
-            // Scrubber
-            VStack(spacing: 4) {
-                Slider(
-                    value: Binding(
-                        get: { displayedTime },
-                        set: { newVal in scrubValue = newVal }
-                    ),
-                    in: 0...effectiveDuration,
-                    onEditingChanged: { editing in
-                        isScrubbing = editing
-                        if editing {
-                            scrubValue = player.currentTime
-                        } else {
-                            player.seek(to: scrubValue)
-                        }
-                    }
-                )
-                .tint(Color.white)
-
-                HStack {
-                    Text(YMTimeFormat.mmss(displayedTime))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(Color.white.opacity(0.62))
-                    Spacer()
-                    Text("-\(YMTimeFormat.mmss(max(0, effectiveDuration - displayedTime)))")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(Color.white.opacity(0.62))
+            // Interactive Tap + Drag Scrubber (isolated to observe player.progress only)
+            PlayerScrubberView(
+                progress: player.progress,
+                fallbackDuration: track.durationSeconds,
+                accentColor: settings.accentColor,
+                onSeek: { target in
+                    player.seek(to: target)
                 }
-            }
+            )
             .padding(.horizontal, 24)
-            .padding(.top, 18)
+            .padding(.top, 16)
 
             // Transport Controls
             HStack(spacing: 0) {
@@ -279,11 +273,6 @@ struct FullPlayerView: View {
                 } label: {
                     ZStack {
                         Circle()
-                            .fill(player.dominantColor.opacity(0.32))
-                            .frame(width: 82, height: 82)
-                            .blur(radius: 10)
-
-                        Circle()
                             .fill(Color.white)
                             .frame(width: 68, height: 68)
 
@@ -296,6 +285,12 @@ struct FullPlayerView: View {
                                 .foregroundStyle(Color.black)
                                 .offset(x: player.isPlaying ? 0 : 2)
                         }
+                    }
+                    .background {
+                        Circle()
+                            .fill(player.dominantColor.opacity(0.32))
+                            .frame(width: 84, height: 84)
+                            .blur(radius: 12)
                     }
                 }
                 .buttonStyle(.plain)
@@ -365,7 +360,6 @@ struct FullPlayerView: View {
                 HStack(spacing: 6) {
                     if let stream = player.currentStreamInfo {
                         if stream.isCensorReplaced {
-                            // Exact dark crimson "без цензуры" badge from Screenshot #2
                             Text("без цензуры")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(Theme.censorForeground)
@@ -541,59 +535,13 @@ struct FullPlayerView: View {
 
     private func belowFoldSection(track: YMTrack) -> some View {
         VStack(spacing: 18) {
-            // Optional Live Synced Lyrics Card (Screenshot #4)
             if settings.showPlayerMiniLyrics {
-                Button {
-                    showLyricsSheet = true
-                } label: {
-                    VStack(spacing: 8) {
-                        if let lyrics = inlineLyrics, !lyrics.lines.isEmpty {
-                            let focusIdx = activeLyricIndex ?? 0
-                            let prevLine = focusIdx > 0 ? lyrics.lines[focusIdx - 1].text : nil
-                            let curLine = lyrics.lines[min(focusIdx, lyrics.lines.count - 1)].text
-                            let nextLine = (focusIdx + 1 < lyrics.lines.count) ? lyrics.lines[focusIdx + 1].text : nil
-
-                            if let prevLine, !prevLine.isEmpty {
-                                Text(prevLine)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(Color.white.opacity(0.4))
-                                    .lineLimit(1)
-                            }
-
-                            Text(curLine.isEmpty ? "..." : curLine)
-                                .font(.headline.bold())
-                                .foregroundStyle(Color.white)
-                                .shadow(color: player.dominantColor.opacity(0.7), radius: 10)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.center)
-
-                            if let nextLine, !nextLine.isEmpty {
-                                Text(nextLine)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(Color.white.opacity(0.4))
-                                    .lineLimit(1)
-                            }
-                        } else {
-                            HStack(spacing: 8) {
-                                Image(systemName: "quote.bubble")
-                                Text("Открыть текст песни и Genius")
-                                    .font(.subheadline.weight(.medium))
-                            }
-                            .foregroundStyle(Color.white.opacity(0.7))
-                            .padding(.vertical, 8)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 20)
-                    .padding(.horizontal, 18)
-                    .background(Color.white.opacity(0.07))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .stroke(Color.white.opacity(0.11), lineWidth: 0.8)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                }
-                .buttonStyle(.plain)
+                InlineMiniLyricsCard(
+                    progress: player.progress,
+                    inlineLyrics: inlineLyrics,
+                    dominantColor: player.dominantColor,
+                    onTap: { showLyricsSheet = true }
+                )
             }
 
             // Sleek Glass Bottom Controls Bar (Lyrics, Queue, Sleep Timer)
@@ -657,6 +605,202 @@ struct FullPlayerView: View {
         inlineLyrics = nil
         guard settings.showPlayerMiniLyrics else { return }
         let token = await appState.api.currentToken()
-        inlineLyrics = try? await appState.lyricsService.fetchLyrics(for: track, token: token)
+        let result = try? await appState.lyricsService.fetchLyrics(for: track, token: token)
+        if !Task.isCancelled && player.currentTrack?.id == track.id {
+            inlineLyrics = result
+        }
+    }
+}
+
+// MARK: - Isolated Subviews (Prevent 4Hz full-player redraws)
+
+private struct PlayerAmbientBackdrop: View {
+    let coverURL: String?
+    let dominantColor: Color
+    let width: CGFloat
+    let height: CGFloat
+
+    var body: some View {
+        ZStack {
+            Color.black
+
+            if let coverURL {
+                // Uses 200x200 coverURL for blur(84) -> visually identical, ~25x less GPU work
+                CachedAsyncImage(urlString: coverURL, cornerRadius: 0)
+                    .frame(width: width, height: height)
+                    .blur(radius: 80)
+                    .scaleEffect(1.25)
+                    .opacity(0.45)
+            }
+
+            LinearGradient(
+                colors: [
+                    dominantColor.opacity(0.42),
+                    Color.black.opacity(0.55),
+                    Color.black.opacity(0.92)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .frame(width: width, height: height)
+        .clipped()
+    }
+}
+
+private struct PlayerScrubberView: View {
+    @ObservedObject var progress: PlaybackProgress
+    let fallbackDuration: Double
+    let accentColor: Color
+    let onSeek: (Double) -> Void
+
+    @State private var isDragging = false
+    @State private var dragProgress: Double = 0
+
+    private var effectiveDuration: Double {
+        max(1, progress.duration > 0 ? progress.duration : fallbackDuration)
+    }
+
+    private var currentFraction: Double {
+        if isDragging {
+            return dragProgress
+        }
+        return min(1, max(0, progress.currentTime / effectiveDuration))
+    }
+
+    private var displayedSeconds: Double {
+        isDragging ? dragProgress * effectiveDuration : progress.currentTime
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                let fillWidth = width * currentFraction
+                let barHeight: CGFloat = isDragging ? 7 : 4.5
+                let knobSize: CGFloat = isDragging ? 15 : 11
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.22))
+                        .frame(height: barHeight)
+
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: max(barHeight, fillWidth), height: barHeight)
+
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: knobSize, height: knobSize)
+                        .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
+                        .offset(x: max(0, min(width - knobSize, fillWidth - knobSize / 2)))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .onChanged { value in
+                            if !isDragging {
+                                isDragging = true
+                            }
+                            let fraction = max(0, min(1, value.location.x / width))
+                            dragProgress = fraction
+                        }
+                        .onEnded { value in
+                            let fraction = max(0, min(1, value.location.x / width))
+                            let targetSeconds = fraction * effectiveDuration
+                            isDragging = false
+                            let feedback = UIImpactFeedbackGenerator(style: .light)
+                            feedback.impactOccurred()
+                            onSeek(targetSeconds)
+                        }
+                )
+                .animation(.easeOut(duration: 0.14), value: isDragging)
+            }
+            .frame(height: 28)
+
+            HStack {
+                Text(YMTimeFormat.mmss(displayedSeconds))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Color.white.opacity(0.62))
+                Spacer()
+                Text("-\(YMTimeFormat.mmss(max(0, effectiveDuration - displayedSeconds)))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Color.white.opacity(0.62))
+            }
+        }
+    }
+}
+
+private struct InlineMiniLyricsCard: View {
+    @ObservedObject var progress: PlaybackProgress
+    let inlineLyrics: YMLyrics?
+    let dominantColor: Color
+    let onTap: () -> Void
+
+    private var activeLyricIndex: Int? {
+        guard let inlineLyrics, inlineLyrics.synced else { return nil }
+        let currentMs = Int64(progress.currentTime * 1000)
+        var matched: Int?
+        for (idx, line) in inlineLyrics.lines.enumerated() {
+            if line.timeMs <= currentMs + 250 {
+                matched = idx
+            } else {
+                break
+            }
+        }
+        return matched
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(spacing: 8) {
+                if let lyrics = inlineLyrics, !lyrics.lines.isEmpty {
+                    let focusIdx = activeLyricIndex ?? 0
+                    let prevLine = focusIdx > 0 ? lyrics.lines[focusIdx - 1].text : nil
+                    let curLine = lyrics.lines[min(focusIdx, lyrics.lines.count - 1)].text
+                    let nextLine = (focusIdx + 1 < lyrics.lines.count) ? lyrics.lines[focusIdx + 1].text : nil
+
+                    if let prevLine, !prevLine.isEmpty {
+                        Text(prevLine)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Color.white.opacity(0.4))
+                            .lineLimit(1)
+                    }
+
+                    Text(curLine.isEmpty ? "..." : curLine)
+                        .font(.headline.bold())
+                        .foregroundStyle(Color.white)
+                        .shadow(color: dominantColor.opacity(0.7), radius: 10)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+
+                    if let nextLine, !nextLine.isEmpty {
+                        Text(nextLine)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Color.white.opacity(0.4))
+                            .lineLimit(1)
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        Image(systemName: "quote.bubble")
+                        Text("Открыть текст песни и Genius")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .foregroundStyle(Color.white.opacity(0.7))
+                    .padding(.vertical, 8)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 20)
+            .padding(.horizontal, 18)
+            .background(Color.white.opacity(0.07))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.white.opacity(0.11), lineWidth: 0.8)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 struct PlaylistDetailView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: AudioPlayerService
+    @EnvironmentObject private var settings: SettingsStore
 
     let playlist: YMPlaylist
     @Binding var path: NavigationPath
@@ -34,17 +35,17 @@ struct PlaylistDetailView: View {
                         } label: {
                             Label("Слушать", systemImage: "play.fill")
                                 .font(.subheadline.weight(.bold))
-                                .foregroundStyle(Color.black)
+                                .foregroundStyle(settings.accentForegroundColor)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
-                                .background(Theme.accent)
+                                .background(settings.accentColor)
                                 .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .disabled(tracks.isEmpty)
 
                         Button {
-                            Task { await player.play(tracks: tracks.shuffled(), startIndex: 0) }
+                            Task { await player.playShuffled(tracks: tracks) }
                         } label: {
                             Label("Перемешать", systemImage: "shuffle")
                                 .font(.subheadline.weight(.semibold))
@@ -62,7 +63,7 @@ struct PlaylistDetailView: View {
 
                 if isLoading {
                     ProgressView()
-                        .tint(Theme.accent)
+                        .tint(settings.accentColor)
                         .padding(.top, 32)
                 } else if let errorMessage {
                     Text(errorMessage)
@@ -76,7 +77,7 @@ struct PlaylistDetailView: View {
                         .padding(.top, 24)
                 } else {
                     LazyVStack(spacing: 2) {
-                        ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
+                        ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
                             TrackRowView(
                                 track: track,
                                 onTap: {

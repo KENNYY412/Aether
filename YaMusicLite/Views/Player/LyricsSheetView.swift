@@ -28,20 +28,6 @@ struct LyricsSheetView: View {
         player.currentTrack ?? track
     }
 
-    private var activeLineIndex: Int? {
-        guard let lyrics, lyrics.synced else { return nil }
-        let currentMs = Int64(player.currentTime * 1000)
-        var matched: Int?
-        for (idx, line) in lyrics.lines.enumerated() {
-            if line.timeMs <= currentMs + 250 {
-                matched = idx
-            } else {
-                break
-            }
-        }
-        return matched
-    }
-
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -74,7 +60,7 @@ struct LyricsSheetView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .tint(Theme.accent)
+        .tint(settings.accentColor)
         .task(id: activeTrack.id) {
             await loadLyrics(for: activeTrack)
             if activeTab == .genius {
@@ -94,71 +80,20 @@ struct LyricsSheetView: View {
     private var lyricsContent: some View {
         if isLoadingLyrics {
             VStack(spacing: 12) {
-                ProgressView().tint(Theme.accent)
+                ProgressView().tint(settings.accentColor)
                 Text("Загружаем текст песни...")
                     .font(.subheadline)
                     .foregroundStyle(Theme.foregroundDim)
             }
         } else if let lyrics {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        HStack {
-                            Text("Источник: \(lyrics.sourceLabel)")
-                                .font(.caption)
-                                .foregroundStyle(Theme.foregroundFaint)
-                            Spacer()
-                            if lyrics.synced {
-                                Text("Синхронизирован")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(Theme.accent)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(Theme.accentSoft)
-                                    .clipShape(Capsule())
-                            }
-                        }
-
-                        ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { idx, line in
-                            let isActive = (activeLineIndex == idx)
-                            let isPast = (activeLineIndex != nil && idx < (activeLineIndex ?? 0))
-
-                            Text(line.text.isEmpty ? " " : line.text)
-                                .font(.system(size: isActive ? 22 : 19, weight: isActive ? .bold : .semibold))
-                                .foregroundStyle(
-                                    isActive
-                                        ? Theme.accent
-                                        : (lyrics.synced
-                                            ? (isPast ? Theme.foregroundFaint : Theme.foreground.opacity(0.65))
-                                            : Theme.foreground)
-                                )
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    if lyrics.synced && line.timeMs > 0 {
-                                        player.seek(to: line.timeSeconds)
-                                    }
-                                }
-                                .id(idx)
-                        }
-
-                        if !lyrics.writers.isEmpty {
-                            Text("Авторы: \(lyrics.writers.joined(separator: ", "))")
-                                .font(.caption)
-                                .foregroundStyle(Theme.foregroundFaint)
-                                .padding(.top, 16)
-                        }
-                    }
-                    .padding(20)
-                    .padding(.bottom, 60)
+            SyncedLyricsScrollView(
+                lyrics: lyrics,
+                progress: player.progress,
+                accentColor: settings.accentColor,
+                onSeek: { seconds in
+                    player.seek(to: seconds)
                 }
-                .onChange(of: activeLineIndex) { newIndex in
-                    guard let newIndex else { return }
-                    withAnimation(.easeInOut(duration: 0.35)) {
-                        proxy.scrollTo(newIndex, anchor: .center)
-                    }
-                }
-            }
+            )
         } else {
             VStack(spacing: 12) {
                 Image(systemName: "text.alignleft")
@@ -181,7 +116,7 @@ struct LyricsSheetView: View {
             VStack(spacing: 14) {
                 Image(systemName: "sparkles.rectangle.stack")
                     .font(.system(size: 40))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(settings.accentColor)
                 Text("Genius API не подключен")
                     .font(.headline)
                     .foregroundStyle(Theme.foreground)
@@ -193,7 +128,7 @@ struct LyricsSheetView: View {
             }
         } else if isLoadingGenius {
             VStack(spacing: 12) {
-                ProgressView().tint(Theme.accent)
+                ProgressView().tint(settings.accentColor)
                 Text("Ищем трек на Genius...")
                     .font(.subheadline)
                     .foregroundStyle(Theme.foregroundDim)
@@ -282,7 +217,7 @@ struct LyricsSheetView: View {
                                         if !quote.fragment.isEmpty {
                                             Text("«\(quote.fragment)»")
                                                 .font(.caption.weight(.semibold))
-                                                .foregroundStyle(Theme.accent)
+                                                .foregroundStyle(settings.accentColor)
                                         }
                                         Text(quote.text)
                                             .font(.footnote)
@@ -359,8 +294,11 @@ struct LyricsSheetView: View {
 
         let token = await appState.api.currentToken()
         do {
-            lyrics = try await appState.lyricsService.fetchLyrics(for: target, token: token)
+            let fetched = try await appState.lyricsService.fetchLyrics(for: target, token: token)
+            guard activeTrack.id == target.id else { return }
+            lyrics = fetched
         } catch {
+            guard activeTrack.id == target.id else { return }
             lyricsError = error.localizedDescription
         }
         isLoadingLyrics = false
@@ -371,10 +309,96 @@ struct LyricsSheetView: View {
         isLoadingGenius = true
         geniusError = nil
         do {
-            geniusSong = try await GeniusAPIService.shared.fetchSongForTrack(target, token: token)
+            let fetched = try await GeniusAPIService.shared.fetchSongForTrack(target, token: token)
+            guard activeTrack.id == target.id else { return }
+            geniusSong = fetched
         } catch {
+            guard activeTrack.id == target.id else { return }
             geniusError = error.localizedDescription
         }
         isLoadingGenius = false
+    }
+}
+
+private struct SyncedLyricsScrollView: View {
+    let lyrics: YMLyrics
+    @ObservedObject var progress: PlaybackProgress
+    let accentColor: Color
+    let onSeek: (Double) -> Void
+
+    private var activeLineIndex: Int? {
+        guard lyrics.synced else { return nil }
+        let currentMs = Int64(progress.currentTime * 1000)
+        var matched: Int?
+        for (idx, line) in lyrics.lines.enumerated() {
+            if line.timeMs <= currentMs + 250 {
+                matched = idx
+            } else {
+                break
+            }
+        }
+        return matched
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        Text("Источник: \(lyrics.sourceLabel)")
+                            .font(.caption)
+                            .foregroundStyle(Theme.foregroundFaint)
+                        Spacer()
+                        if lyrics.synced {
+                            Text("Синхронизирован")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(accentColor)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(accentColor.opacity(0.16))
+                                .clipShape(Capsule())
+                        }
+                    }
+
+                    ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { idx, line in
+                        let isActive = (activeLineIndex == idx)
+                        let isPast = (activeLineIndex != nil && idx < (activeLineIndex ?? 0))
+
+                        Text(line.text.isEmpty ? " " : line.text)
+                            .font(.system(size: isActive ? 22 : 19, weight: isActive ? .bold : .semibold))
+                            .foregroundStyle(
+                                isActive
+                                    ? accentColor
+                                    : (lyrics.synced
+                                        ? (isPast ? Theme.foregroundFaint : Theme.foreground.opacity(0.65))
+                                        : Theme.foreground)
+                            )
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if lyrics.synced && line.timeMs > 0 {
+                                    onSeek(line.timeSeconds)
+                                }
+                            }
+                            .id(idx)
+                    }
+
+                    if !lyrics.writers.isEmpty {
+                        Text("Авторы: \(lyrics.writers.joined(separator: ", "))")
+                            .font(.caption)
+                            .foregroundStyle(Theme.foregroundFaint)
+                            .padding(.top, 16)
+                    }
+                }
+                .padding(20)
+                .padding(.bottom, 60)
+            }
+            .onChange(of: activeLineIndex) { newIndex in
+                guard let newIndex else { return }
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    proxy.scrollTo(newIndex, anchor: .center)
+                }
+            }
+        }
     }
 }

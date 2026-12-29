@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import UIKit
+import WebKit
 
 enum MainTab: Hashable {
     case home
@@ -44,6 +45,7 @@ final class AppState: ObservableObject {
     // Toast notification
     @Published var toastMessage: String?
     private var toastTask: Task<Void, Never>?
+    private var waveUpdateGeneration: UInt64 = 0
 
     let api: YandexAPIClient
     let lyricsService = YandexLyricsService()
@@ -57,6 +59,7 @@ final class AppState: ObservableObject {
         self.api = YandexAPIClient(token: storedToken)
         self.settings = SettingsStore.shared
         self.player = AudioPlayerService(api: api, settings: settings)
+        self.profile = PersistenceStore.loadProfile()
 
         self.player.onDislikeAITrack = { [weak self] track in
             await self?.dislikeTrack(track, skipIfCurrent: false)
@@ -86,11 +89,13 @@ final class AppState: ObservableObject {
         do {
             let userProfile = try await api.accountStatus()
             profile = userProfile
+            PersistenceStore.saveProfile(userProfile)
             isAuthenticated = true
             authError = nil
             await loadInitialData()
         } catch YMAPIError.unauthorized {
             KeychainStore.delete(.yandexOAuthToken)
+            PersistenceStore.clearProfile()
             isAuthenticated = false
             authError = "Сессия истекла. Войдите снова."
         } catch {
@@ -117,6 +122,7 @@ final class AppState: ObservableObject {
         do {
             let userProfile = try await api.accountStatus()
             KeychainStore.save(cleaned, for: .yandexOAuthToken)
+            PersistenceStore.saveProfile(userProfile)
             profile = userProfile
             isAuthenticated = true
             isCheckingSession = false
@@ -131,7 +137,14 @@ final class AppState: ObservableObject {
     func logout() async {
         player.stopAndClear()
         KeychainStore.delete(.yandexOAuthToken)
+        PersistenceStore.clearProfile()
         await api.updateToken("")
+
+        // Clear WebView OAuth cookies so switching accounts actually prompts for login
+        let dataStore = WKWebsiteDataStore.default()
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        await dataStore.removeData(ofTypes: types, modifiedSince: .distantPast)
+
         profile = nil
         likedTrackIDs = []
         dislikedTrackIDs = []
@@ -179,6 +192,12 @@ final class AppState: ObservableObject {
     }
 
     func refreshLibrary() async {
+        if profile == nil || profile?.uid == 0 {
+            if let freshProfile = try? await api.accountStatus() {
+                profile = freshProfile
+                PersistenceStore.saveProfile(freshProfile)
+            }
+        }
         guard let uid = profile?.uid, uid > 0 else { return }
         isLoadingLibrary = true
         defer { isLoadingLibrary = false }
@@ -202,7 +221,11 @@ final class AppState: ObservableObject {
         }
     }
 
-    func updateWaveSettings(moodEnergy: String?, diversity: String?, language: String?) async {
+    @discardableResult
+    func updateWaveSettings(moodEnergy: String?, diversity: String?, language: String?) async -> Bool {
+        waveUpdateGeneration &+= 1
+        let gen = waveUpdateGeneration
+
         do {
             try await api.setStationSettings(
                 station: YandexAPIClient.defaultStation,
@@ -210,15 +233,19 @@ final class AppState: ObservableObject {
                 moodEnergy: moodEnergy,
                 diversity: diversity
             )
+            guard gen == waveUpdateGeneration else { return true }
             if let updated = try? await api.stationInfo() {
                 stationInfo = updated
             }
             showToast("Настройки волны обновлены")
-            if player.isWave && player.stationId == YandexAPIClient.defaultStation {
+            if player.isWave && player.isPlaying && player.stationId == YandexAPIClient.defaultStation {
                 await player.startWave(station: YandexAPIClient.defaultStation, name: "Моя волна")
             }
+            return true
         } catch {
+            guard gen == waveUpdateGeneration else { return false }
             showToast("Не удалось обновить настройки волны")
+            return false
         }
     }
 
@@ -239,6 +266,8 @@ final class AppState: ObservableObject {
         }
         let currentlyLiked = isLiked(track)
         let idKey = track.baseId
+        let previousLikedTracks = likedTracks
+        let previousDisliked = dislikedTrackIDs.contains(idKey)
 
         // Optimistic update
         if currentlyLiked {
@@ -262,13 +291,16 @@ final class AppState: ObservableObject {
                 await api.sendWaveFeedback(station: player.stationId, type: "like", trackId: track.id)
             }
         } catch {
-            // Rollback on failure
+            // Full rollback on failure
             if currentlyLiked {
                 likedTrackIDs.insert(idKey)
             } else {
                 likedTrackIDs.remove(idKey)
-                likedTracks.removeAll { $0.baseId == idKey }
             }
+            if previousDisliked {
+                dislikedTrackIDs.insert(idKey)
+            }
+            likedTracks = previousLikedTracks
             showToast("Не удалось обновить лайк")
         }
     }
@@ -277,6 +309,8 @@ final class AppState: ObservableObject {
         guard let uid = profile?.uid, uid > 0 else { return }
         let idKey = track.baseId
         let currentlyDisliked = isDisliked(track)
+        let previouslyLiked = isLiked(track)
+        let previousLikedTracks = likedTracks
 
         if currentlyDisliked {
             dislikedTrackIDs.remove(idKey)
@@ -298,6 +332,16 @@ final class AppState: ObservableObject {
                 }
             }
         } catch {
+            // Rollback on failure
+            if currentlyDisliked {
+                dislikedTrackIDs.insert(idKey)
+            } else {
+                dislikedTrackIDs.remove(idKey)
+            }
+            if previouslyLiked {
+                likedTrackIDs.insert(idKey)
+            }
+            likedTracks = previousLikedTracks
             showToast("Не удалось поставить дизлайк")
         }
     }

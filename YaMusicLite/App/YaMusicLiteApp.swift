@@ -16,7 +16,6 @@ struct YaMusicLiteApp: App {
                 .environmentObject(appState.player)
                 .environmentObject(appState.settings)
                 .preferredColorScheme(.dark)
-                .tint(Theme.accent)
                 .task {
                     await appState.bootstrap()
                 }

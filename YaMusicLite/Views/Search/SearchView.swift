@@ -13,6 +13,7 @@ private enum SearchFilter: String, CaseIterable, Identifiable {
 struct SearchView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: AudioPlayerService
+    @EnvironmentObject private var settings: SettingsStore
 
     @State private var path = NavigationPath()
     @State private var query = ""
@@ -40,7 +41,7 @@ struct SearchView: View {
                     VStack(alignment: .leading, spacing: 18) {
                         if isSearching {
                             HStack(spacing: 10) {
-                                ProgressView().tint(Theme.accent)
+                                ProgressView().tint(settings.accentColor)
                                 Text("Ищем...")
                                     .font(.subheadline)
                                     .foregroundStyle(Theme.foregroundDim)
@@ -56,6 +57,9 @@ struct SearchView: View {
                         } else if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             emptyQueryView
                         } else if result.isEmpty {
+                            if !suggestions.isEmpty {
+                                suggestionsRow
+                            }
                             VStack(spacing: 10) {
                                 Image(systemName: "magnifyingglass")
                                     .font(.largeTitle)
@@ -73,12 +77,21 @@ struct SearchView: View {
                             if !suggestions.isEmpty && filter == .all {
                                 suggestionsRow
                             }
-                            resultsContent
+                            if isFilteredEmpty {
+                                Text("В разделе «\(filter.rawValue)» ничего не найдено")
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.foregroundDim)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.top, 48)
+                            } else {
+                                resultsContent
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 24)
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
             .background(Theme.background.ignoresSafeArea())
             .navigationTitle("Поиск")
@@ -147,10 +160,10 @@ struct SearchView: View {
                     } label: {
                         Text(item.rawValue)
                             .font(.caption.weight(isSelected ? .bold : .medium))
-                            .foregroundStyle(isSelected ? Color.black : Theme.foreground)
+                            .foregroundStyle(isSelected ? settings.accentForegroundColor : Theme.foreground)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
-                            .background(isSelected ? Theme.accent : Theme.surface)
+                            .background(isSelected ? settings.accentColor : Theme.surface)
                             .overlay(
                                 Capsule().stroke(isSelected ? Color.clear : Theme.line, lineWidth: 1)
                             )
@@ -343,6 +356,16 @@ struct SearchView: View {
                     }
                 }
             }
+        }
+    }
+
+    private var isFilteredEmpty: Bool {
+        switch filter {
+        case .all: return result.isEmpty
+        case .tracks: return result.tracks.isEmpty
+        case .albums: return result.albums.isEmpty
+        case .artists: return result.artists.isEmpty
+        case .playlists: return result.playlists.isEmpty
         }
     }
 

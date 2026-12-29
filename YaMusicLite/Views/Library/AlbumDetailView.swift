@@ -3,6 +3,7 @@ import SwiftUI
 struct AlbumDetailView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: AudioPlayerService
+    @EnvironmentObject private var settings: SettingsStore
 
     let albumId: String
     let initialTitle: String?
@@ -17,7 +18,7 @@ struct AlbumDetailView: View {
             VStack(spacing: 18) {
                 if isLoading {
                     ProgressView()
-                        .tint(Theme.accent)
+                        .tint(settings.accentColor)
                         .padding(.top, 60)
                 } else if let errorMessage {
                     Text(errorMessage)
@@ -41,7 +42,7 @@ struct AlbumDetailView: View {
                             } label: {
                                 Text(detail.artists.map { $0.name }.joined(separator: ", "))
                                     .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(Theme.accent)
+                                    .foregroundStyle(settings.accentColor)
                             }
                             .buttonStyle(.plain)
                         }
@@ -58,17 +59,17 @@ struct AlbumDetailView: View {
                             } label: {
                                 Label("Слушать", systemImage: "play.fill")
                                     .font(.subheadline.weight(.bold))
-                                    .foregroundStyle(Color.black)
+                                    .foregroundStyle(settings.accentForegroundColor)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 12)
-                                    .background(Theme.accent)
+                                    .background(settings.accentColor)
                                     .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
                             }
                             .buttonStyle(.plain)
                             .disabled(detail.tracks.isEmpty)
 
                             Button {
-                                Task { await player.play(tracks: detail.tracks.shuffled(), startIndex: 0) }
+                                Task { await player.playShuffled(tracks: detail.tracks) }
                             } label: {
                                 Label("Перемешать", systemImage: "shuffle")
                                     .font(.subheadline.weight(.semibold))
@@ -85,7 +86,7 @@ struct AlbumDetailView: View {
                     .padding(.top, 8)
 
                     LazyVStack(spacing: 2) {
-                        ForEach(Array(detail.tracks.enumerated()), id: \.element.id) { idx, track in
+                        ForEach(Array(detail.tracks.enumerated()), id: \.offset) { idx, track in
                             TrackRowView(
                                 track: track,
                                 showArtwork: false,

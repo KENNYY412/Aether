@@ -3,10 +3,12 @@ import SwiftUI
 struct WaveVisualizerView: View {
     let style: YMWaveVisualStyle
     let accentColor: Color
+    let accentForegroundColor: Color
     let activeTitle: String
     let subtitle: String
     let isWavePlaying: Bool
     let isLoading: Bool
+    let isVisible: Bool
     let onPlayToggle: () -> Void
     let onOpenSettings: () -> Void
 
@@ -25,11 +27,25 @@ struct WaveVisualizerView: View {
             }
         }
         .onAppear {
+            updateAnimationState(active: isVisible)
+        }
+        .onChange(of: isVisible) { visible in
+            updateAnimationState(active: visible)
+        }
+    }
+
+    private func updateAnimationState(active: Bool) {
+        if active {
             withAnimation(.easeInOut(duration: 3.4).repeatForever(autoreverses: true)) {
                 pulse = true
             }
             withAnimation(.easeInOut(duration: 5.2).repeatForever(autoreverses: true)) {
                 drift = true
+            }
+        } else {
+            withAnimation(.linear(duration: 0.15)) {
+                pulse = false
+                drift = false
             }
         }
     }
@@ -85,6 +101,7 @@ struct WaveVisualizerView: View {
                         )
                         .frame(width: 118, height: 118)
                 }
+                .drawingGroup()
                 .clipShape(Circle())
                 .overlay(
                     Circle()
@@ -175,6 +192,7 @@ struct WaveVisualizerView: View {
                     .blur(radius: 22)
             }
             .scaleEffect(pulse ? 1.05 : 0.97)
+            .drawingGroup()
 
             VStack(spacing: 12) {
                 HStack {
@@ -271,11 +289,11 @@ struct WaveVisualizerView: View {
                             .fill(accentColor)
                             .frame(width: 42, height: 42)
                         if isLoading {
-                            ProgressView().tint(.black)
+                            ProgressView().tint(accentForegroundColor)
                         } else {
                             Image(systemName: isWavePlaying ? "pause.fill" : "play.fill")
                                 .font(.subheadline.bold())
-                                .foregroundStyle(Color.black)
+                                .foregroundStyle(accentForegroundColor)
                                 .offset(x: isWavePlaying ? 0 : 1)
                         }
                     }

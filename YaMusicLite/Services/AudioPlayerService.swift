@@ -11,14 +11,20 @@ enum SleepTimerOption: Equatable {
     case minutes(Int)
 }
 
+/// Isolated high-frequency playback clock so 4Hz progress ticks only re-render tiny leaf views
+/// (scrubber, mini-player progress fill, synced lyrics) instead of the entire view hierarchy.
+@MainActor
+final class PlaybackProgress: ObservableObject {
+    @Published var currentTime: Double = 0
+    @Published var duration: Double = 0
+}
+
 @MainActor
 final class AudioPlayerService: ObservableObject {
     @Published private(set) var queue: [YMTrack] = []
     @Published private(set) var currentIndex: Int = 0
     @Published private(set) var isPlaying: Bool = false
     @Published private(set) var isLoadingTrack: Bool = false
-    @Published private(set) var currentTime: Double = 0
-    @Published private(set) var duration: Double = 0
     @Published private(set) var isShuffle: Bool = false
     @Published private(set) var repeatMode: YMRepeatMode = .off
     @Published private(set) var isWave: Bool = false
@@ -33,6 +39,19 @@ final class AudioPlayerService: ObservableObject {
     // Sleep timer state
     @Published private(set) var sleepTimerOption: SleepTimerOption = .off
     @Published private(set) var sleepTimerRemainingSeconds: Int = 0
+
+    // High-frequency playback progress (intentionally NOT @Published on AudioPlayerService)
+    let progress = PlaybackProgress()
+
+    var currentTime: Double {
+        get { progress.currentTime }
+        set { progress.currentTime = newValue }
+    }
+
+    var duration: Double {
+        get { progress.duration }
+        set { progress.duration = newValue }
+    }
 
     var currentTrack: YMTrack? {
         guard currentIndex >= 0, currentIndex < queue.count else { return nil }
@@ -52,15 +71,17 @@ final class AudioPlayerService: ObservableObject {
     private var itemFailObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
+    private var itemStatusCancellable: AnyCancellable?
     private var loadGeneration: UInt64 = 0
     private var wasPlayingBeforeInterruption = false
+    private var isSeeking = false
+    private var pendingSeekTime: Double = 0
 
     private var waveSessionId: String?
     private var waveBatchId: String?
     private var isExtendingWave = false
 
     private var sleepTimerTask: Task<Void, Never>?
-    private var lastPersistedSecond: Int = -1
     private var currentArtworkImage: UIImage?
     private var currentArtworkTrackId: String?
 
@@ -77,6 +98,7 @@ final class AudioPlayerService: ObservableObject {
     }
 
     deinit {
+        itemStatusCancellable?.cancel()
         if let token = timeObserverToken {
             avPlayer.removeTimeObserver(token)
         }
@@ -169,19 +191,14 @@ final class AudioPlayerService: ObservableObject {
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
         timeObserverToken = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, !self.isSeeking else { return }
                 let secs = time.seconds
                 if secs.isFinite && secs >= 0 {
-                    self.currentTime = secs
-                    let intSec = Int(secs)
-                    if intSec != self.lastPersistedSecond && intSec % 10 == 0 {
-                        self.lastPersistedSecond = intSec
-                        self.persistSession()
-                    }
+                    self.progress.currentTime = secs
                 }
                 if let itemDur = self.avPlayer.currentItem?.duration.seconds, itemDur.isFinite, itemDur > 0 {
-                    if abs(self.duration - itemDur) > 0.5 {
-                        self.duration = itemDur
+                    if abs(self.progress.duration - itemDur) > 0.5 {
+                        self.progress.duration = itemDur
                         self.updateNowPlayingInfo()
                     }
                 }
@@ -266,6 +283,59 @@ final class AudioPlayerService: ObservableObject {
         }
     }
 
+    private func observeCurrentItemStatus(
+        _ item: AVPlayerItem,
+        generation: UInt64,
+        track: YMTrack,
+        isCensorReplaced: Bool,
+        autoplay: Bool
+    ) {
+        itemStatusCancellable?.cancel()
+        itemStatusCancellable = item.publisher(for: \.status)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] status in
+                guard let self, self.loadGeneration == generation, item === self.avPlayer.currentItem else { return }
+                switch status {
+                case .readyToPlay:
+                    let itemDur = item.duration.seconds
+                    if itemDur.isFinite && itemDur > 0 {
+                        self.progress.duration = itemDur
+                    }
+                    if self.pendingSeekTime > 0 {
+                        let target = self.pendingSeekTime
+                        self.pendingSeekTime = 0
+                        self.seek(to: target)
+                    }
+                    self.updateNowPlayingInfo()
+                case .failed:
+                    if isCensorReplaced {
+                        // Gracefully fall back to original Yandex stream if censor replacement failed decoding
+                        self.errorMessage = "Версия без цензуры не открылась, включаю оригинал"
+                        Task { [weak self] in
+                            await self?.loadCurrentTrack(
+                                autoplay: autoplay,
+                                startAt: self?.progress.currentTime ?? 0,
+                                forceOriginalStream: true
+                            )
+                        }
+                    } else {
+                        Task { [weak self] in
+                            await self?.streamService.invalidateCache(for: track.id)
+                        }
+                        self.isPlaying = false
+                        self.isLoadingTrack = false
+                        let desc = item.error?.localizedDescription ?? "Не удалось воспроизвести трек"
+                        self.errorMessage = desc
+                        self.updateNowPlayingInfo()
+                    }
+                case .unknown:
+                    break
+                @unknown default:
+                    break
+                }
+            }
+    }
+
     // MARK: - Public Playback API
 
     func play(tracks: [YMTrack], startIndex: Int = 0) async {
@@ -292,7 +362,23 @@ final class AudioPlayerService: ObservableObject {
         await loadCurrentTrack(autoplay: true, startAt: 0)
     }
 
+    func playShuffled(tracks: [YMTrack]) async {
+        let valid = tracks.filter { !$0.id.isEmpty }
+        guard !valid.isEmpty else { return }
+        isWave = false
+        waveSessionId = nil
+        waveBatchId = nil
+        originalQueue = valid
+        isShuffle = true
+        queue = valid.shuffled()
+        currentIndex = 0
+        await loadCurrentTrack(autoplay: true, startAt: 0)
+    }
+
     func startWave(station: String = YandexAPIClient.defaultStation, name: String = "Моя волна") async {
+        loadGeneration &+= 1
+        let waveGen = loadGeneration
+
         errorMessage = nil
         isLoadingTrack = true
         isWave = true
@@ -303,6 +389,7 @@ final class AudioPlayerService: ObservableObject {
 
         do {
             let response = try await api.waveSession(station: station, sessionId: nil, queue: [])
+            guard waveGen == loadGeneration else { return }
             guard !response.tracks.isEmpty else {
                 isLoadingTrack = false
                 errorMessage = "Волна не вернула треков. Попробуйте еще раз."
@@ -315,9 +402,12 @@ final class AudioPlayerService: ObservableObject {
             currentIndex = 0
             isShuffle = false
 
-            await api.sendWaveFeedback(station: station, type: "radioStarted")
+            Task {
+                await api.sendWaveFeedback(station: station, type: "radioStarted")
+            }
             await loadCurrentTrack(autoplay: true, startAt: 0)
         } catch {
+            guard waveGen == loadGeneration else { return }
             isLoadingTrack = false
             errorMessage = error.localizedDescription
         }
@@ -334,7 +424,7 @@ final class AudioPlayerService: ObservableObject {
     func play() {
         guard currentTrack != nil else { return }
         if avPlayer.currentItem == nil {
-            let resumeAt = currentTime
+            let resumeAt = progress.currentTime
             Task {
                 await loadCurrentTrack(autoplay: true, startAt: resumeAt)
             }
@@ -355,6 +445,10 @@ final class AudioPlayerService: ObservableObject {
 
     func stopAndClear() {
         loadGeneration &+= 1
+        itemStatusCancellable?.cancel()
+        itemStatusCancellable = nil
+        pendingSeekTime = 0
+        isSeeking = false
         avPlayer.pause()
         avPlayer.replaceCurrentItem(with: nil)
         queue = []
@@ -362,8 +456,8 @@ final class AudioPlayerService: ObservableObject {
         currentIndex = 0
         isPlaying = false
         isLoadingTrack = false
-        currentTime = 0
-        duration = 0
+        progress.currentTime = 0
+        progress.duration = 0
         currentStreamInfo = nil
         isWave = false
         waveSessionId = nil
@@ -375,12 +469,22 @@ final class AudioPlayerService: ObservableObject {
 
     func seek(to seconds: Double) {
         guard seconds.isFinite else { return }
-        let clamped = max(0, min(seconds, max(duration, 1)))
-        currentTime = clamped
+        let maxDur = max(progress.duration, currentTrack?.durationSeconds ?? 1, 1)
+        let clamped = max(0, min(seconds, maxDur))
+        progress.currentTime = clamped
+
+        guard avPlayer.currentItem != nil else {
+            pendingSeekTime = clamped
+            return
+        }
+
+        isSeeking = true
         let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
         avPlayer.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.updateNowPlayingInfo()
+                guard let self else { return }
+                self.isSeeking = false
+                self.updateNowPlayingInfo()
             }
         }
     }
@@ -393,7 +497,7 @@ final class AudioPlayerService: ObservableObject {
         }
 
         if isWave, let current = currentTrack {
-            let played = currentTime
+            let played = progress.currentTime
             let sid = stationId
             let bid = waveBatchId
             Task {
@@ -428,7 +532,7 @@ final class AudioPlayerService: ObservableObject {
     }
 
     func previous(forceTrackSwitch: Bool = false) async {
-        if !forceTrackSwitch && currentTime > 3.0 {
+        if !forceTrackSwitch && progress.currentTime > 3.0 {
             seek(to: 0)
             return
         }
@@ -497,7 +601,10 @@ final class AudioPlayerService: ObservableObject {
     func removeFromQueue(at offsets: IndexSet) {
         for idx in offsets.sorted(by: >) {
             guard idx >= 0, idx < queue.count, idx != currentIndex else { continue }
-            queue.remove(at: idx)
+            let removed = queue.remove(at: idx)
+            if let origIdx = originalQueue.firstIndex(where: { $0.id == removed.id }) {
+                originalQueue.remove(at: origIdx)
+            }
             if idx < currentIndex {
                 currentIndex -= 1
             }
@@ -521,7 +628,7 @@ final class AudioPlayerService: ObservableObject {
     func toggleCensorVersionForCurrent() async -> Bool {
         guard let track = currentTrack else { return false }
         let nowPrefersOriginal = await CensorBypassService.shared.togglePreferOriginal(for: track.id)
-        let resumeAt = currentTime
+        let resumeAt = progress.currentTime
         let wasPlaying = isPlaying
         await loadCurrentTrack(autoplay: wasPlaying, startAt: resumeAt)
         return nowPrefersOriginal
@@ -539,6 +646,14 @@ final class AudioPlayerService: ObservableObject {
                 token: token,
                 censorBypassEnabled: settings.censorBypassEnabled
             )
+            if info.isCensorReplaced {
+                _ = try await AudioDiskCache.shared.downloadAndCacheCensorAudio(
+                    from: info.url,
+                    trackId: track.id,
+                    maxBytes: limitBytes
+                )
+                return true
+            }
             await AudioDiskCache.shared.cacheAudioInBackground(
                 from: info.url,
                 trackId: track.id,
@@ -614,28 +729,32 @@ final class AudioPlayerService: ObservableObject {
 
     // MARK: - Core Loading Pipeline
 
-    private func loadCurrentTrack(autoplay: Bool, startAt: Double) async {
+    private func loadCurrentTrack(autoplay: Bool, startAt: Double, forceOriginalStream: Bool = false) async {
         guard let track = currentTrack else { return }
 
         loadGeneration &+= 1
         let gen = loadGeneration
+        itemStatusCancellable?.cancel()
+        itemStatusCancellable = nil
+        isSeeking = false
+        pendingSeekTime = startAt
         isLoadingTrack = true
         errorMessage = nil
-        currentTime = startAt
-        duration = track.durationSeconds
+        progress.currentTime = startAt
+        progress.duration = track.durationSeconds
         currentStreamInfo = nil
 
-        // AI filter check if enabled (ported from mashiro slopless.art check)
-        if settings.aiTrackAction != .none && autoplay {
-            let isAI = await AIFilterService.shared.isAITrack(track)
-            guard gen == loadGeneration else { return }
-            if isAI {
-                if settings.aiTrackAction == .dislike {
-                    await onDislikeAITrack?(track)
+        // Run AI filter check concurrently in the background so slopless.art latency never stalls playback start.
+        if settings.aiTrackAction != .none && autoplay && !forceOriginalStream {
+            let action = settings.aiTrackAction
+            Task { [weak self] in
+                let isAI = await AIFilterService.shared.isAITrack(track)
+                guard let self, isAI, self.loadGeneration == gen, self.currentTrack?.id == track.id else { return }
+                if action == .dislike {
+                    await self.onDislikeAITrack?(track)
                 }
-                if currentIndex + 1 < queue.count || isWave {
-                    await next(autoFinished: false)
-                    return
+                if self.currentIndex + 1 < self.queue.count || self.isWave {
+                    await self.next(autoFinished: false)
                 }
             }
         }
@@ -648,70 +767,114 @@ final class AudioPlayerService: ObservableObject {
         }
 
         let quality = settings.audioQuality
-        let censorEnabled = settings.censorBypassEnabled
+        let censorEnabled = settings.censorBypassEnabled && !forceOriginalStream
         let cacheEnabled = settings.audioCacheEnabled
         let cacheLimitBytes = UInt64(settings.cacheLimitMB) * 1024 * 1024
 
         do {
-            let playerItem: AVPlayerItem
-            let resolvedInfo: YMStreamInfo
-
-            // Prefer local cached audio if available (unless censor bypass applies to this track)
             let knownCensored = await CensorBypassService.shared.isKnownCensored(track.id)
             let prefersOrig = await CensorBypassService.shared.prefersOriginal(for: track.id)
+            guard gen == loadGeneration else { return }
             isCensorAvailableForCurrent = knownCensored
+
             let willUseCensorReplacement = censorEnabled && knownCensored && !prefersOrig
+            var playerItem: AVPlayerItem?
+            var resolvedInfo: YMStreamInfo?
 
-            if cacheEnabled, !willUseCensorReplacement,
-               let localURL = await AudioDiskCache.shared.cachedFileURL(trackId: track.id, quality: quality) {
-                let asset = AVURLAsset(url: localURL)
-                playerItem = AVPlayerItem(asset: asset)
-                resolvedInfo = YMStreamInfo(
-                    trackId: track.id,
-                    url: localURL,
-                    codec: localURL.pathExtension.isEmpty ? quality.shortTitle : localURL.pathExtension,
-                    bitrate: 0,
-                    source: "cache",
-                    isCensorReplaced: false
-                )
-            } else {
-                let info = try await streamService.resolveStream(
-                    trackId: track.id,
-                    quality: quality,
-                    token: token,
-                    censorBypassEnabled: censorEnabled
-                )
-                guard gen == loadGeneration else { return }
-                let headers = [
-                    "X-Yandex-Music-Client": YandexAPIClient.musicClientHeader,
-                    "User-Agent": "Yandex-Music-API"
-                ]
-                let asset = AVURLAsset(
-                    url: info.url,
-                    options: ["AVURLAssetHTTPHeaderFieldsKey": headers]
-                )
-                playerItem = AVPlayerItem(asset: asset)
-                resolvedInfo = info
-
-                if cacheEnabled && !info.isCensorReplaced {
-                    await AudioDiskCache.shared.cacheAudioInBackground(
-                        from: info.url,
+            // 1. Try CensorBypass local download with magic-byte extension sniffing (fixes iOS AVPlayer -11828!)
+            if willUseCensorReplacement {
+                if let cached = await AudioDiskCache.shared.cachedCensorFileURL(trackId: track.id) {
+                    guard gen == loadGeneration else { return }
+                    playerItem = AVPlayerItem(asset: AVURLAsset(url: cached.url))
+                    resolvedInfo = YMStreamInfo(
                         trackId: track.id,
-                        quality: quality,
-                        codec: info.codec,
-                        maxBytes: cacheLimitBytes
+                        url: cached.url,
+                        codec: cached.codec,
+                        bitrate: 320,
+                        source: "FckCensorData",
+                        isCensorReplaced: true
                     )
+                } else if let remoteURL = await CensorBypassService.shared.replacementURL(for: track.id) {
+                    do {
+                        let local = try await AudioDiskCache.shared.downloadAndCacheCensorAudio(
+                            from: remoteURL,
+                            trackId: track.id,
+                            maxBytes: cacheLimitBytes
+                        )
+                        guard gen == loadGeneration else { return }
+                        playerItem = AVPlayerItem(asset: AVURLAsset(url: local.url))
+                        resolvedInfo = YMStreamInfo(
+                            trackId: track.id,
+                            url: local.url,
+                            codec: local.codec,
+                            bitrate: 320,
+                            source: "FckCensorData",
+                            isCensorReplaced: true
+                        )
+                    } catch {
+                        // Graceful fallback to original Yandex stream if GitHub fetch fails
+                        guard gen == loadGeneration else { return }
+                        errorMessage = "Не удалось загрузить без цензуры, включаю оригинал"
+                    }
                 }
             }
 
-            guard gen == loadGeneration else { return }
+            // 2. Standard Yandex cache or live stream (also used as fallback if censor download failed)
+            if playerItem == nil || resolvedInfo == nil {
+                if cacheEnabled,
+                   let localURL = await AudioDiskCache.shared.cachedFileURL(trackId: track.id, quality: quality) {
+                    guard gen == loadGeneration else { return }
+                    playerItem = AVPlayerItem(asset: AVURLAsset(url: localURL))
+                    resolvedInfo = YMStreamInfo(
+                        trackId: track.id,
+                        url: localURL,
+                        codec: localURL.pathExtension.isEmpty ? quality.shortTitle : localURL.pathExtension,
+                        bitrate: 0,
+                        source: "cache",
+                        isCensorReplaced: false
+                    )
+                } else {
+                    let info = try await streamService.resolveStream(
+                        trackId: track.id,
+                        quality: quality,
+                        token: token,
+                        censorBypassEnabled: false
+                    )
+                    guard gen == loadGeneration else { return }
+                    let headers = [
+                        "X-Yandex-Music-Client": YandexAPIClient.musicClientHeader,
+                        "User-Agent": "Yandex-Music-API"
+                    ]
+                    let asset = AVURLAsset(
+                        url: info.url,
+                        options: ["AVURLAssetHTTPHeaderFieldsKey": headers]
+                    )
+                    playerItem = AVPlayerItem(asset: asset)
+                    resolvedInfo = info
 
-            currentStreamInfo = resolvedInfo
-            avPlayer.replaceCurrentItem(with: playerItem)
-            if startAt > 0 {
-                let cm = CMTime(seconds: startAt, preferredTimescale: 600)
-                _ = await avPlayer.seek(to: cm)
+                    if cacheEnabled {
+                        await AudioDiskCache.shared.cacheAudioInBackground(
+                            from: info.url,
+                            trackId: track.id,
+                            quality: quality,
+                            codec: info.codec,
+                            maxBytes: cacheLimitBytes
+                        )
+                    }
+                }
             }
+
+            guard gen == loadGeneration, let finalItem = playerItem, let finalInfo = resolvedInfo else { return }
+
+            currentStreamInfo = finalInfo
+            observeCurrentItemStatus(
+                finalItem,
+                generation: gen,
+                track: track,
+                isCensorReplaced: finalInfo.isCensorReplaced,
+                autoplay: autoplay
+            )
+            avPlayer.replaceCurrentItem(with: finalItem)
 
             if autoplay {
                 activateAudioSession()
@@ -764,8 +927,8 @@ final class AudioPlayerService: ObservableObject {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artistNames,
-            MPMediaItemPropertyPlaybackDuration: duration > 0 ? duration : track.durationSeconds,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
+            MPMediaItemPropertyPlaybackDuration: progress.duration > 0 ? progress.duration : track.durationSeconds,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: progress.currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
 
@@ -811,7 +974,7 @@ final class AudioPlayerService: ObservableObject {
             queue: Array(queue.prefix(150)),
             originalQueue: Array(originalQueue.prefix(150)),
             currentIndex: min(currentIndex, max(0, min(queue.count, 150) - 1)),
-            positionSeconds: currentTime,
+            positionSeconds: progress.currentTime,
             isShuffle: isShuffle,
             repeatMode: repeatMode,
             isWave: isWave,
@@ -826,8 +989,8 @@ final class AudioPlayerService: ObservableObject {
         queue = saved.queue
         originalQueue = saved.originalQueue.isEmpty ? saved.queue : saved.originalQueue
         currentIndex = max(0, min(saved.currentIndex, saved.queue.count - 1))
-        currentTime = saved.positionSeconds
-        duration = saved.queue[currentIndex].durationSeconds
+        progress.currentTime = saved.positionSeconds
+        progress.duration = saved.queue[currentIndex].durationSeconds
         isShuffle = saved.isShuffle
         repeatMode = saved.repeatMode
         isWave = saved.isWave

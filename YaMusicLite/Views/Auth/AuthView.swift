@@ -3,6 +3,7 @@ import UIKit
 
 struct AuthView: View {
     @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var settings: SettingsStore
     @State private var showOAuthSheet = false
     @State private var manualToken = ""
     @State private var isSubmitting = false
@@ -20,11 +21,11 @@ struct AuthView: View {
                             .frame(width: 84, height: 84)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                    .stroke(Theme.accent.opacity(0.45), lineWidth: 1.5)
+                                    .stroke(settings.accentColor.opacity(0.45), lineWidth: 1.5)
                             )
                         Image(systemName: "waveform")
                             .font(.system(size: 38, weight: .bold))
-                            .foregroundStyle(Theme.accent)
+                            .foregroundStyle(settings.accentColor)
                     }
 
                     Text("YaMusicLite")
@@ -48,10 +49,10 @@ struct AuthView: View {
                             Text("Войти через Яндекс ID")
                                 .font(.headline)
                         }
-                        .foregroundStyle(Color.black)
+                        .foregroundStyle(settings.accentForegroundColor)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 15)
-                        .background(Theme.accent)
+                        .background(settings.accentColor)
                         .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
                     }
                     .disabled(isSubmitting)
@@ -166,7 +167,7 @@ struct AuthView: View {
                 }
             }
             .preferredColorScheme(.dark)
-            .tint(Theme.accent)
+            .tint(settings.accentColor)
         }
     }
 

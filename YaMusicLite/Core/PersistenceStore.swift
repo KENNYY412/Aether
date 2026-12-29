@@ -13,6 +13,8 @@ struct PersistedPlaybackSession: Codable, Sendable {
 }
 
 enum PersistenceStore {
+    private static let ioQueue = DispatchQueue(label: "com.yamusiclite.persistence", qos: .utility)
+
     private static var baseDirectory: URL {
         let fm = FileManager.default
         let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -30,10 +32,17 @@ enum PersistenceStore {
         baseDirectory.appendingPathComponent("recent_tracks.json")
     }
 
+    private static var profileURL: URL {
+        baseDirectory.appendingPathComponent("user_profile.json")
+    }
+
     static func saveSession(_ session: PersistedPlaybackSession) {
-        let encoder = JSONEncoder()
-        if let data = try? encoder.encode(session) {
-            try? data.write(to: sessionURL, options: .atomic)
+        let url = sessionURL
+        ioQueue.async {
+            let encoder = JSONEncoder()
+            if let data = try? encoder.encode(session) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 
@@ -43,13 +52,19 @@ enum PersistenceStore {
     }
 
     static func clearSession() {
-        try? FileManager.default.removeItem(at: sessionURL)
+        let url = sessionURL
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     static func saveRecentTracks(_ tracks: [YMTrack]) {
         let trimmed = Array(tracks.prefix(40))
-        if let data = try? JSONEncoder().encode(trimmed) {
-            try? data.write(to: recentsURL, options: .atomic)
+        let url = recentsURL
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(trimmed) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 
@@ -62,6 +77,30 @@ enum PersistenceStore {
     }
 
     static func clearRecentTracks() {
-        try? FileManager.default.removeItem(at: recentsURL)
+        let url = recentsURL
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    static func saveProfile(_ profile: YMUserProfile) {
+        let url = profileURL
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(profile) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    static func loadProfile() -> YMUserProfile? {
+        guard let data = try? Data(contentsOf: profileURL) else { return nil }
+        return try? JSONDecoder().decode(YMUserProfile.self, from: data)
+    }
+
+    static func clearProfile() {
+        let url = profileURL
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }

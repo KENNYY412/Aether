@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SleepTimerSheetView: View {
     @EnvironmentObject private var player: AudioPlayerService
+    @EnvironmentObject private var settings: SettingsStore
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -11,7 +12,7 @@ struct SleepTimerSheetView: View {
                     Section {
                         HStack {
                             Image(systemName: "moon.zzz.fill")
-                                .foregroundStyle(Theme.accent)
+                                .foregroundStyle(settings.accentColor)
                             Text(statusText)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Theme.foreground)
@@ -46,7 +47,7 @@ struct SleepTimerSheetView: View {
         }
         .presentationDetents([.medium])
         .preferredColorScheme(.dark)
-        .tint(Theme.accent)
+        .tint(settings.accentColor)
     }
 
     private var statusText: String {
@@ -74,7 +75,7 @@ struct SleepTimerSheetView: View {
                 Spacer()
                 if isSelected {
                     Image(systemName: "checkmark")
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(settings.accentColor)
                 }
             }
         }

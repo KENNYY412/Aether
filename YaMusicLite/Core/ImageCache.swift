@@ -2,19 +2,26 @@ import CryptoKit
 import Foundation
 import UIKit
 
+private final class SyncImageMemoryCache: @unchecked Sendable {
+    let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 280
+        c.totalCostLimit = 72 * 1024 * 1024
+        return c
+    }()
+}
+
 actor ImageCache {
     static let shared = ImageCache()
 
-    private let memoryCache = NSCache<NSString, UIImage>()
+    private static let sharedMemory = SyncImageMemoryCache()
     private let fileManager = FileManager.default
     private let diskDirectory: URL
     private let maxDiskBytes: UInt64 = 120 * 1024 * 1024
     private var inflight: [URL: Task<UIImage?, Never>] = [:]
+    private var writesSinceTrim: Int = 0
 
     private init() {
-        memoryCache.countLimit = 250
-        memoryCache.totalCostLimit = 64 * 1024 * 1024
-
         let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? fileManager.temporaryDirectory
         let dir = caches.appendingPathComponent("ImageCache", isDirectory: true)
@@ -22,37 +29,46 @@ actor ImageCache {
         try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 
+    nonisolated func memoryImage(for urlString: String?) -> UIImage? {
+        guard let urlString, !urlString.isEmpty else { return nil }
+        let key = Self.cacheKey(for: urlString)
+        return Self.sharedMemory.cache.object(forKey: key as NSString)
+    }
+
     func image(for urlString: String?) async -> UIImage? {
         guard let urlString, let url = URL(string: urlString) else { return nil }
-        let key = cacheKey(for: urlString)
+        let key = Self.cacheKey(for: urlString)
 
-        if let cached = memoryCache.object(forKey: key as NSString) {
+        if let cached = Self.sharedMemory.cache.object(forKey: key as NSString) {
             return cached
         }
 
         let diskURL = diskDirectory.appendingPathComponent(key)
-        if let data = try? Data(contentsOf: diskURL), let img = UIImage(data: data) {
-            memoryCache.setObject(img, forKey: key as NSString, cost: data.count)
+        if let data = try? Data(contentsOf: diskURL), let rawImg = UIImage(data: data) {
+            let decoded = await decodeForDisplay(rawImg)
+            Self.sharedMemory.cache.setObject(decoded, forKey: key as NSString, cost: data.count)
             try? fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: diskURL.path)
-            return img
+            return decoded
         }
 
         if let existing = inflight[url] {
             return await existing.value
         }
 
+        let memory = Self.sharedMemory
         let task = Task<UIImage?, Never> {
             var request = URLRequest(url: url)
             request.timeoutInterval = 15
             do {
                 let (data, response) = try await URLSession.shared.data(for: request)
                 guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                      let img = UIImage(data: data) else {
+                      let rawImg = UIImage(data: data) else {
                     return nil
                 }
-                memoryCache.setObject(img, forKey: key as NSString, cost: data.count)
+                let decoded = rawImg.preparingForDisplay() ?? rawImg
+                memory.cache.setObject(decoded, forKey: key as NSString, cost: data.count)
                 try? data.write(to: diskURL, options: .atomic)
-                return img
+                return decoded
             } catch {
                 return nil
             }
@@ -61,8 +77,24 @@ actor ImageCache {
         inflight[url] = task
         let result = await task.value
         inflight[url] = nil
-        await trimDiskIfNeeded()
+
+        if result != nil {
+            writesSinceTrim += 1
+            if writesSinceTrim >= 25 {
+                writesSinceTrim = 0
+                Task.detached(priority: .utility) { [weak self] in
+                    await self?.trimDiskIfNeeded()
+                }
+            }
+        }
+
         return result
+    }
+
+    private func decodeForDisplay(_ image: UIImage) async -> UIImage {
+        await Task.detached(priority: .userInitiated) {
+            image.preparingForDisplay() ?? image
+        }.value
     }
 
     func totalDiskSizeBytes() -> UInt64 {
@@ -81,7 +113,8 @@ actor ImageCache {
     }
 
     func clear() {
-        memoryCache.removeAllObjects()
+        Self.sharedMemory.cache.removeAllObjects()
+        writesSinceTrim = 0
         if let files = try? fileManager.contentsOfDirectory(at: diskDirectory, includingPropertiesForKeys: nil) {
             for file in files {
                 try? fileManager.removeItem(at: file)
@@ -114,7 +147,7 @@ actor ImageCache {
         }
     }
 
-    private func cacheKey(for string: String) -> String {
+    private nonisolated static func cacheKey(for string: String) -> String {
         let digest = SHA256.hash(data: Data(string.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }

@@ -9,11 +9,18 @@ struct CachedAsyncImage: View {
     @State private var loadedImage: UIImage?
     @State private var loadedURL: String?
 
+    private var displayImage: UIImage? {
+        if loadedURL == urlString, let loadedImage {
+            return loadedImage
+        }
+        return ImageCache.shared.memoryImage(for: urlString)
+    }
+
     var body: some View {
         Theme.surface2
             .overlay {
-                if let loadedImage {
-                    Image(uiImage: loadedImage)
+                if let img = displayImage {
+                    Image(uiImage: img)
                         .resizable()
                         .scaledToFill()
                 } else {
@@ -24,15 +31,23 @@ struct CachedAsyncImage: View {
             }
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .task(id: urlString) {
-            guard urlString != loadedURL else { return }
-            loadedImage = nil
-            loadedURL = urlString
-            guard let urlString, !urlString.isEmpty else { return }
-            let img = await ImageCache.shared.image(for: urlString)
-            if !Task.isCancelled && loadedURL == urlString {
-                loadedImage = img
+            .task(id: urlString) {
+                guard let urlString, !urlString.isEmpty else {
+                    loadedImage = nil
+                    loadedURL = nil
+                    return
+                }
+                if let mem = ImageCache.shared.memoryImage(for: urlString) {
+                    loadedImage = mem
+                    loadedURL = urlString
+                    return
+                }
+                loadedImage = nil
+                loadedURL = urlString
+                let img = await ImageCache.shared.image(for: urlString)
+                if !Task.isCancelled && loadedURL == urlString {
+                    loadedImage = img
+                }
             }
-        }
     }
 }

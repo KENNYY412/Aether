@@ -3,6 +3,7 @@ import SwiftUI
 struct QueueSheetView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: AudioPlayerService
+    @EnvironmentObject private var settings: SettingsStore
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -16,7 +17,7 @@ struct QueueSheetView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(current.title)
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Theme.accent)
+                                    .foregroundStyle(settings.accentColor)
                                     .lineLimit(1)
                                 Text(current.artistNames)
                                     .font(.caption)
@@ -25,7 +26,7 @@ struct QueueSheetView: View {
                             }
                             Spacer()
                             Image(systemName: player.isPlaying ? "waveform" : "pause.fill")
-                                .foregroundStyle(Theme.accent)
+                                .foregroundStyle(settings.accentColor)
                         }
                         .listRowBackground(Theme.surface)
                     }
@@ -43,7 +44,7 @@ struct QueueSheetView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(track.title)
                                         .font(.subheadline.weight(isCurrent ? .bold : .regular))
-                                        .foregroundStyle(isCurrent ? Theme.accent : Theme.foreground)
+                                        .foregroundStyle(isCurrent ? settings.accentColor : Theme.foreground)
                                         .lineLimit(1)
                                     Text(track.artistNames)
                                         .font(.caption)
@@ -80,6 +81,6 @@ struct QueueSheetView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .tint(Theme.accent)
+        .tint(settings.accentColor)
     }
 }

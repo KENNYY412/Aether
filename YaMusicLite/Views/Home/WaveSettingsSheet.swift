@@ -2,6 +2,7 @@ import SwiftUI
 
 struct WaveSettingsSheet: View {
     @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var settings: SettingsStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedMood: String
@@ -9,14 +10,19 @@ struct WaveSettingsSheet: View {
     @State private var selectedLanguage: String
     @State private var isSaving = false
 
-    private let moodOptions: [YMStationOption]
-    private let diversityOptions: [YMStationOption]
-    private let languageOptions: [YMStationOption]
+    private var moodOptions: [YMStationOption] {
+        appState.stationInfo?.moods ?? YMStationInfo.defaultMoodOptions
+    }
+
+    private var diversityOptions: [YMStationOption] {
+        appState.stationInfo?.diversities ?? YMStationInfo.defaultDiversityOptions
+    }
+
+    private var languageOptions: [YMStationOption] {
+        appState.stationInfo?.languages ?? YMStationInfo.defaultLanguageOptions
+    }
 
     init(info: YMStationInfo?) {
-        self.moodOptions = info?.moods ?? YMStationInfo.defaultMoodOptions
-        self.diversityOptions = info?.diversities ?? YMStationInfo.defaultDiversityOptions
-        self.languageOptions = info?.languages ?? YMStationInfo.defaultLanguageOptions
         _selectedMood = State(initialValue: info?.moodEnergy ?? "all")
         _selectedDiversity = State(initialValue: info?.diversity ?? "default")
         _selectedLanguage = State(initialValue: info?.language ?? "any")
@@ -33,27 +39,29 @@ struct WaveSettingsSheet: View {
                     Button {
                         Task {
                             isSaving = true
-                            await appState.updateWaveSettings(
+                            let ok = await appState.updateWaveSettings(
                                 moodEnergy: selectedMood,
                                 diversity: selectedDiversity,
                                 language: selectedLanguage
                             )
                             isSaving = false
-                            dismiss()
+                            if ok {
+                                dismiss()
+                            }
                         }
                     } label: {
                         HStack {
                             if isSaving {
-                                ProgressView().tint(.black)
+                                ProgressView().tint(settings.accentForegroundColor)
                             } else {
                                 Text("Применить к Моей волне")
                                     .font(.headline)
                             }
                         }
-                        .foregroundStyle(Color.black)
+                        .foregroundStyle(settings.accentForegroundColor)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
-                        .background(Theme.accent)
+                        .background(settings.accentColor)
                         .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
                     }
                     .disabled(isSaving)
@@ -71,16 +79,21 @@ struct WaveSettingsSheet: View {
             }
         }
         .preferredColorScheme(.dark)
-        .tint(Theme.accent)
+        .tint(settings.accentColor)
     }
 
     private func optionGroup(title: String, options: [YMStationOption], selection: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let columns = [
+            GridItem(.flexible(), spacing: 8),
+            GridItem(.flexible(), spacing: 8)
+        ]
+
+        return VStack(alignment: .leading, spacing: 10) {
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.foregroundDim)
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
+            LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(options) { opt in
                     let isSelected = selection.wrappedValue == opt.value
                     Button {
@@ -88,11 +101,13 @@ struct WaveSettingsSheet: View {
                     } label: {
                         Text(opt.name)
                             .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                            .foregroundStyle(isSelected ? Color.black : Theme.foreground)
+                            .foregroundStyle(isSelected ? settings.accentForegroundColor : Theme.foreground)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
+                            .frame(height: 42)
                             .padding(.horizontal, 10)
-                            .background(isSelected ? Theme.accent : Theme.surface2)
+                            .background(isSelected ? settings.accentColor : Theme.surface2)
                             .overlay(
                                 RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous)
                                     .stroke(isSelected ? Color.clear : Theme.line, lineWidth: 1)

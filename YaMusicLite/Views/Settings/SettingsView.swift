@@ -30,10 +30,10 @@ struct SettingsView: View {
                                 if appState.profile?.hasPlus == true {
                                     Text("Плюс")
                                         .font(.caption2.weight(.bold))
-                                        .foregroundStyle(Color.black)
+                                        .foregroundStyle(settings.accentForegroundColor)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
-                                        .background(Theme.accent)
+                                        .background(settings.accentColor)
                                         .clipShape(Capsule())
                                 }
                             }
@@ -123,7 +123,7 @@ struct SettingsView: View {
                                 .foregroundStyle(Theme.foregroundDim)
                         }
                     }
-                    .tint(Theme.accent)
+                    .tint(settings.accentColor)
                     .listRowBackground(Theme.surface)
 
                     Picker("Фильтр AI-треков (slopless.art)", selection: $settings.aiTrackAction) {
@@ -140,7 +140,7 @@ struct SettingsView: View {
                 // Cache Section
                 Section("Кеш и память") {
                     Toggle("Кешировать аудио на диск", isOn: $settings.audioCacheEnabled)
-                        .tint(Theme.accent)
+                        .tint(settings.accentColor)
                         .foregroundStyle(Theme.foreground)
                         .listRowBackground(Theme.surface)
 
@@ -167,10 +167,10 @@ struct SettingsView: View {
                     } label: {
                         HStack {
                             Label("Очистить кеш обложек и аудио", systemImage: "trash")
-                                .foregroundStyle(Theme.accent)
+                                .foregroundStyle(settings.accentColor)
                             Spacer()
                             if isClearingCache {
-                                ProgressView().tint(Theme.accent)
+                                ProgressView().tint(settings.accentColor)
                             }
                         }
                     }
@@ -181,7 +181,7 @@ struct SettingsView: View {
                 // Genius API Section
                 Section {
                     Toggle("Показывать разборы и аннотации", isOn: $settings.showGeniusAnnotations)
-                        .tint(Theme.accent)
+                        .tint(settings.accentColor)
                         .foregroundStyle(Theme.foreground)
                         .listRowBackground(Theme.surface)
 
@@ -213,10 +213,10 @@ struct SettingsView: View {
                             } label: {
                                 Text("Сохранить")
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Color.black)
+                                    .foregroundStyle(settings.accentForegroundColor)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 9)
-                                    .background(Theme.accent)
+                                    .background(settings.accentColor)
                                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
                             .buttonStyle(.plain)
@@ -261,10 +261,16 @@ struct SettingsView: View {
                 }
             }
             .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
             .background(Theme.background.ignoresSafeArea())
             .navigationTitle("Настройки")
             .task {
                 await refreshCacheSizes()
+            }
+            .onChange(of: appState.selectedTab) { newTab in
+                if newTab == .settings {
+                    Task { await refreshCacheSizes() }
+                }
             }
             .sheet(isPresented: $showCustomizeHome) {
                 HomeCustomizeSheet()
@@ -299,6 +305,7 @@ struct SettingsView: View {
         await player.clearStreamCache()
         await CensorBypassService.shared.clearCache()
         await GeniusAPIService.shared.clearCache()
+        await appState.loadCensorBypassList()
         await refreshCacheSizes()
         isClearingCache = false
         appState.showToast("Кеш очищен")

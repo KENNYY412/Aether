@@ -3,6 +3,7 @@ import SwiftUI
 struct ArtistDetailView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: AudioPlayerService
+    @EnvironmentObject private var settings: SettingsStore
 
     let artistId: String
     let initialName: String?
@@ -17,7 +18,7 @@ struct ArtistDetailView: View {
             VStack(alignment: .leading, spacing: 20) {
                 if isLoading {
                     ProgressView()
-                        .tint(Theme.accent)
+                        .tint(settings.accentColor)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 60)
                 } else if let errorMessage {
@@ -65,10 +66,10 @@ struct ArtistDetailView: View {
                             } label: {
                                 Label("Популярное", systemImage: "play.fill")
                                     .font(.subheadline.weight(.bold))
-                                    .foregroundStyle(Color.black)
+                                    .foregroundStyle(settings.accentForegroundColor)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 12)
-                                    .background(Theme.accent)
+                                    .background(settings.accentColor)
                                     .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
                             }
                             .buttonStyle(.plain)

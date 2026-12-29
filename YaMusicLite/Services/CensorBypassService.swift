@@ -9,6 +9,7 @@ actor CensorBypassService {
         "https://raw.githubusercontent.com/Hazzz895/FckCensorData/main/list.json"
     ]
     private static let cacheTTL: TimeInterval = 60 * 60 * 24
+    private static let retryCooldown: TimeInterval = 45
 
     private struct DiskPayload: Codable {
         let savedAt: TimeInterval
@@ -17,6 +18,7 @@ actor CensorBypassService {
 
     private var trackMap: [String: String] = [:]
     private var loaded = false
+    private var lastFailedAttempt: Date?
     private let cacheFileURL: URL
     private let preferOriginalKey = "ym_censor_prefer_original_ids"
 
@@ -51,8 +53,13 @@ actor CensorBypassService {
     func ensureLoaded() async {
         if loaded { return }
 
+        if let lastFail = lastFailedAttempt, Date().timeIntervalSince(lastFail) < Self.retryCooldown {
+            return
+        }
+
         if let data = try? Data(contentsOf: cacheFileURL),
            let payload = try? JSONDecoder().decode(DiskPayload.self, from: data),
+           !payload.map.isEmpty,
            Date().timeIntervalSince1970 - payload.savedAt < Self.cacheTTL {
             trackMap = payload.map
             loaded = true
@@ -84,6 +91,7 @@ actor CensorBypassService {
             if !parsed.isEmpty {
                 trackMap = parsed
                 loaded = true
+                lastFailedAttempt = nil
                 let payload = DiskPayload(savedAt: Date().timeIntervalSince1970, map: parsed)
                 if let encoded = try? JSONEncoder().encode(payload) {
                     try? encoded.write(to: cacheFileURL, options: .atomic)
@@ -92,7 +100,8 @@ actor CensorBypassService {
             }
         }
 
-        loaded = true
+        // Do not lock loaded=true on network failure so future retries succeed once online.
+        lastFailedAttempt = Date()
     }
 
     func replacementURL(for trackId: String) async -> URL? {
@@ -116,6 +125,48 @@ actor CensorBypassService {
     func clearCache() {
         trackMap.removeAll()
         loaded = false
+        lastFailedAttempt = nil
         try? FileManager.default.removeItem(at: cacheFileURL)
+    }
+
+    /// Sniffs actual audio container from magic bytes because FckCensorData serves extensionless
+    /// raw MP3 and MP4/M4A files with Content-Type: application/octet-stream.
+    nonisolated static func detectAudioFormat(from data: Data) -> (ext: String, codec: String) {
+        let bytes = [UInt8](data.prefix(16))
+        if bytes.count >= 8,
+           bytes[4] == 0x66, bytes[5] == 0x74, bytes[6] == 0x79, bytes[7] == 0x70 {
+            // ISO BMFF / MP4 / M4A ("....ftyp")
+            return ("m4a", "aac")
+        }
+        if bytes.count >= 4,
+           bytes[0] == 0x66, bytes[1] == 0x4C, bytes[2] == 0x61, bytes[3] == 0x43 {
+            // "fLaC"
+            return ("flac", "flac")
+        }
+        if bytes.count >= 4,
+           bytes[0] == 0x4F, bytes[1] == 0x67, bytes[2] == 0x67, bytes[3] == 0x53 {
+            // "OggS"
+            return ("ogg", "ogg")
+        }
+        if bytes.count >= 4,
+           bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46 {
+            // "RIFF" (WAV)
+            return ("wav", "wav")
+        }
+        if bytes.count >= 3,
+           bytes[0] == 0x49, bytes[1] == 0x44, bytes[2] == 0x33 {
+            // "ID3" tag -> MP3
+            return ("mp3", "mp3")
+        }
+        if bytes.count >= 2,
+           bytes[0] == 0xFF, (bytes[1] & 0xE0) == 0xE0 {
+            // Raw MPEG ADTS / MP3 frame sync (e.g. FF FB / FF F3 / FF F2)
+            let layer = (bytes[1] >> 1) & 0x03
+            if layer == 0 {
+                return ("aac", "aac")
+            }
+            return ("mp3", "mp3")
+        }
+        return ("mp3", "mp3")
     }
 }

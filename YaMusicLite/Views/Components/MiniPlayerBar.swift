@@ -7,11 +7,6 @@ struct MiniPlayerBar: View {
 
     @State private var dragOffset: CGFloat = 0
 
-    private var progressFraction: Double {
-        guard player.duration > 0 else { return 0 }
-        return min(1, max(0, player.currentTime / player.duration))
-    }
-
     var body: some View {
         if let track = player.currentTrack {
             ZStack(alignment: .leading) {
@@ -19,31 +14,11 @@ struct MiniPlayerBar: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(Color(hex: 0x16161A))
 
-                // Dynamic progress fill tinted with the track artwork's dominant color
-                GeometryReader { geo in
-                    let fillWidth = geo.size.width * progressFraction
-                    ZStack(alignment: .leading) {
-                        LinearGradient(
-                            colors: [
-                                player.dominantColor.opacity(0.62),
-                                player.dominantColor.opacity(0.36)
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        .frame(width: fillWidth)
-
-                        // Subtle bright leading edge glow
-                        if fillWidth > 4 {
-                            Rectangle()
-                                .fill(player.dominantColor.opacity(0.85))
-                                .frame(width: 2)
-                                .offset(x: max(0, fillWidth - 2))
-                        }
-                    }
-                    .animation(.linear(duration: 0.25), value: progressFraction)
-                }
-                .allowsHitTesting(false)
+                // Isolated high-frequency progress fill tinted with cover art's dominant color
+                MiniPlayerProgressOverlay(
+                    progress: player.progress,
+                    dominantColor: player.dominantColor
+                )
 
                 // Content row (clean Soor / OLED pill layout)
                 HStack(spacing: 11) {
@@ -56,6 +31,7 @@ struct MiniPlayerBar: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.foreground)
                             .lineLimit(1)
+                            .layoutPriority(1)
 
                         Text("·")
                             .font(.subheadline.weight(.bold))
@@ -77,6 +53,7 @@ struct MiniPlayerBar: View {
                             .padding(.vertical, 3)
                             .background(Theme.censorBackground)
                             .clipShape(Capsule())
+                            .fixedSize()
                     }
 
                     Button {
@@ -124,9 +101,11 @@ struct MiniPlayerBar: View {
                             let feedback = UIImpactFeedbackGenerator(style: .medium)
                             feedback.impactOccurred()
                             if dx < 0 {
-                                Task { await player.previous(forceTrackSwitch: true) }
-                            } else {
+                                // Swipe left -> next track
                                 Task { await player.next(autoFinished: false) }
+                            } else {
+                                // Swipe right -> previous track
+                                Task { await player.previous(forceTrackSwitch: true) }
                             }
                         }
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
@@ -135,5 +114,41 @@ struct MiniPlayerBar: View {
                     }
             )
         }
+    }
+}
+
+private struct MiniPlayerProgressOverlay: View {
+    @ObservedObject var progress: PlaybackProgress
+    let dominantColor: Color
+
+    private var fraction: Double {
+        guard progress.duration > 0 else { return 0 }
+        return min(1, max(0, progress.currentTime / progress.duration))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let fillWidth = geo.size.width * fraction
+            ZStack(alignment: .leading) {
+                LinearGradient(
+                    colors: [
+                        dominantColor.opacity(0.62),
+                        dominantColor.opacity(0.36)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: fillWidth)
+
+                if fillWidth > 4 {
+                    Rectangle()
+                        .fill(dominantColor.opacity(0.85))
+                        .frame(width: 2)
+                        .offset(x: max(0, fillWidth - 2))
+                }
+            }
+            .animation(.linear(duration: 0.25), value: fraction)
+        }
+        .allowsHitTesting(false)
     }
 }

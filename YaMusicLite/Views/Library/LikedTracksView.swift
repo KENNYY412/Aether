@@ -3,6 +3,7 @@ import SwiftUI
 struct LikedTracksView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: AudioPlayerService
+    @EnvironmentObject private var settings: SettingsStore
     @Binding var path: NavigationPath
 
     @State private var filterText = ""
@@ -24,18 +25,17 @@ struct LikedTracksView: View {
                     } label: {
                         Label("Слушать", systemImage: "play.fill")
                             .font(.subheadline.weight(.bold))
-                            .foregroundStyle(Color.black)
+                            .foregroundStyle(settings.accentForegroundColor)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
-                            .background(Theme.accent)
+                            .background(settings.accentColor)
                             .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .disabled(filteredTracks.isEmpty)
 
                     Button {
-                        let shuffled = filteredTracks.shuffled()
-                        Task { await player.play(tracks: shuffled, startIndex: 0) }
+                        Task { await player.playShuffled(tracks: filteredTracks) }
                     } label: {
                         Label("Перемешать", systemImage: "shuffle")
                             .font(.subheadline.weight(.semibold))
@@ -62,7 +62,7 @@ struct LikedTracksView: View {
 
                 if appState.isLoadingLibrary && appState.likedTracks.isEmpty {
                     ProgressView()
-                        .tint(Theme.accent)
+                        .tint(settings.accentColor)
                         .padding(.top, 40)
                 } else if filteredTracks.isEmpty {
                     Text("Треки не найдены")
@@ -92,6 +92,7 @@ struct LikedTracksView: View {
             .padding(.top, 10)
             .padding(.bottom, 24)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Theme.background.ignoresSafeArea())
         .navigationTitle("Мне нравится")
         .navigationBarTitleDisplayMode(.inline)
