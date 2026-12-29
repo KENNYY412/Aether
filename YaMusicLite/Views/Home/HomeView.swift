@@ -51,6 +51,8 @@ struct HomeView: View {
                 switch route {
                 case .likedTracks:
                     LikedTracksView(path: $path)
+                case .playlists:
+                    PlaylistsListView(path: $path)
                 case .likedAlbums:
                     LikedAlbumsView(path: $path)
                 case .likedArtists:
@@ -94,19 +96,35 @@ struct HomeView: View {
 
             Spacer()
 
-            Button {
-                showCustomizeSheet = true
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Theme.foregroundDim)
-                    .frame(width: 36, height: 36)
-                    .background(Theme.surface)
-                    .overlay(Circle().stroke(Theme.line, lineWidth: 0.8))
-                    .clipShape(Circle())
+            HStack(spacing: 10) {
+                Button {
+                    showCustomizeSheet = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(Theme.foregroundDim)
+                        .frame(width: 36, height: 36)
+                        .background(Theme.surface)
+                        .overlay(Circle().stroke(Theme.line, lineWidth: 0.8))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Настроить главный экран")
+
+                Button {
+                    appState.showSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(Theme.foregroundDim)
+                        .frame(width: 36, height: 36)
+                        .background(Theme.surface)
+                        .overlay(Circle().stroke(Theme.line, lineWidth: 0.8))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Настройки")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Настроить главный экран")
         }
     }
 

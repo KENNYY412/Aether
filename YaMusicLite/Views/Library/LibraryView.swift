@@ -6,179 +6,206 @@ struct LibraryView: View {
     @EnvironmentObject private var settings: SettingsStore
 
     @State private var path = NavigationPath()
-    @State private var showCreatePlaylistAlert = false
-    @State private var newPlaylistTitle = ""
+    @State private var filterText = ""
 
-    @State private var playlistToRename: YMPlaylist?
-    @State private var renameText = ""
-    @State private var playlistToDelete: YMPlaylist?
-    @State private var showHiddenSection = false
+    private var filteredTracks: [YMTrack] {
+        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return appState.likedTracks }
+        return appState.likedTracks.filter {
+            $0.title.lowercased().contains(q) || $0.artistNames.lowercased().contains(q)
+        }
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
             ScrollViewReader { scrollProxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 16) {
                         Color.clear
                             .frame(height: 0)
                             .id("libraryTop")
 
-                        // Liked Tracks Card (sibling Play button so hit-testing never conflicts)
-                    HStack(spacing: 14) {
-                        Button {
-                            path.append(AppRoute.likedTracks)
-                        } label: {
-                            HStack(spacing: 14) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(
-                                            LinearGradient(
-                                                colors: [settings.accentColor, settings.accentColor.opacity(0.72)],
-                                                startPoint: .topLeading,
-                                                endPoint: .bottomTrailing
-                                            )
-                                        )
-                                        .frame(width: 58, height: 58)
-                                    Image(systemName: "heart.fill")
-                                        .font(.title2)
-                                        .foregroundStyle(settings.accentForegroundColor)
-                                }
+                        // Top Header: Favorites-first + Settings icon
+                        HStack(alignment: .center) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Мне нравится")
+                                    .font(.system(size: 30, weight: .bold))
+                                    .foregroundStyle(Theme.foreground)
 
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Мне нравится")
-                                        .font(.headline)
-                                        .foregroundStyle(Theme.foreground)
-                                    Text("\(max(appState.likedTrackIDs.count, appState.likedTracks.count)) треков")
-                                        .font(.subheadline)
-                                        .foregroundStyle(Theme.foregroundDim)
-                                }
-
-                                Spacer()
+                                let total = max(appState.likedTrackIDs.count, appState.likedTracks.count)
+                                Text("\(total) треков")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(Theme.foregroundDim)
                             }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
 
-                        if !appState.likedTracks.isEmpty {
+                            Spacer()
+
                             Button {
-                                Task { await player.play(tracks: appState.likedTracks, startIndex: 0) }
+                                appState.showSettings = true
                             } label: {
-                                Image(systemName: "play.fill")
-                                    .font(.subheadline)
-                                    .foregroundStyle(settings.accentForegroundColor)
+                                Image(systemName: "gearshape")
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundStyle(Theme.foregroundDim)
                                     .frame(width: 36, height: 36)
-                                    .background(settings.accentColor)
+                                    .background(Theme.surface)
+                                    .overlay(Circle().stroke(Theme.line, lineWidth: 0.8))
                                     .clipShape(Circle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Настройки")
                         }
 
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundStyle(Theme.foregroundFaint)
-                    }
-                    .padding(14)
-                    .background(Theme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.radiusLarge, style: .continuous)
-                            .stroke(Theme.line, lineWidth: 1)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusLarge, style: .continuous))
+                        // Secondary collections strip (compact, 1-tap access)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                secondaryChip(
+                                    title: "Плейлисты",
+                                    count: appState.playlists.count,
+                                    icon: "music.note.list"
+                                ) {
+                                    path.append(AppRoute.playlists)
+                                }
 
-                    // Quick Library Collection Cards: Albums, Artists, Stats
-                    HStack(spacing: 10) {
-                        quickNavCard(
-                            title: "Альбомы",
-                            subtitle: "\(appState.likedAlbums.count)",
-                            icon: "square.stack.fill"
-                        ) {
-                            path.append(AppRoute.likedAlbums)
-                        }
+                                secondaryChip(
+                                    title: "Альбомы",
+                                    count: appState.likedAlbums.count,
+                                    icon: "square.stack.fill"
+                                ) {
+                                    path.append(AppRoute.likedAlbums)
+                                }
 
-                        quickNavCard(
-                            title: "Артисты",
-                            subtitle: "\(appState.likedArtists.count)",
-                            icon: "person.2.fill"
-                        ) {
-                            path.append(AppRoute.likedArtists)
-                        }
+                                secondaryChip(
+                                    title: "Артисты",
+                                    count: appState.likedArtists.count,
+                                    icon: "person.2.fill"
+                                ) {
+                                    path.append(AppRoute.likedArtists)
+                                }
 
-                        quickNavCard(
-                            title: "Статистика",
-                            subtitle: "\(ListeningStatsStore.shared.snapshot.totalPlays)",
-                            icon: "chart.bar.fill"
-                        ) {
-                            path.append(AppRoute.stats)
-                        }
-                    }
-
-                    // Playlists
-                    VStack(alignment: .leading, spacing: 12) {
-                        SectionHeaderView(
-                            title: "Плейлисты",
-                            actionTitle: "+ Создать",
-                            action: {
-                                newPlaylistTitle = ""
-                                showCreatePlaylistAlert = true
+                                secondaryChip(
+                                    title: "Статистика",
+                                    count: nil,
+                                    icon: "chart.bar.fill"
+                                ) {
+                                    path.append(AppRoute.stats)
+                                }
                             }
-                        )
+                        }
 
-                        if appState.isLoadingLibrary && appState.playlists.isEmpty {
-                            HStack {
+                        // Primary Playback Actions for Favorites
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await player.play(tracks: filteredTracks, startIndex: 0) }
+                            } label: {
+                                Label("Слушать", systemImage: "play.fill")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(settings.accentForegroundColor)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(settings.accentColor)
+                                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(filteredTracks.isEmpty)
+
+                            Button {
+                                Task { await player.playShuffled(tracks: filteredTracks) }
+                            } label: {
+                                Label("Перемешать", systemImage: "shuffle")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Theme.foreground)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Theme.surface2)
+                                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(filteredTracks.isEmpty)
+                        }
+
+                        // Quick Filter inside Favorites
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.foregroundFaint)
+                            TextField("Поиск по любимым трекам", text: $filterText)
+                                .foregroundStyle(Theme.foreground)
+                                .autocorrectionDisabled()
+                            if !filterText.isEmpty {
+                                Button {
+                                    filterText = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(Theme.foregroundFaint)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(10)
+                        .background(Theme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous)
+                                .stroke(Theme.line, lineWidth: 0.8)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+
+                        // Liked Tracks List
+                        if appState.isLoadingLibrary && appState.likedTracks.isEmpty {
+                            HStack(spacing: 10) {
                                 ProgressView().tint(settings.accentColor)
-                                Text("Загружаем медиатеку...")
+                                Text("Загружаем любимые треки...")
                                     .font(.subheadline)
                                     .foregroundStyle(Theme.foregroundDim)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 32)
-                        } else if appState.playlists.isEmpty {
-                            Text("У вас пока нет плейлистов")
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.foregroundDim)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 28)
-                                .background(Theme.surface)
-                                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
-                        } else {
-                            LazyVStack(spacing: 8) {
-                                ForEach(appState.visiblePlaylists) { playlist in
-                                    playlistRow(playlist)
-                                }
+                            .padding(.vertical, 48)
+                        } else if filteredTracks.isEmpty {
+                            VStack(spacing: 10) {
+                                Image(systemName: filterText.isEmpty ? "heart" : "magnifyingglass")
+                                    .font(.system(size: 36))
+                                    .foregroundStyle(Theme.foregroundFaint)
+                                Text(filterText.isEmpty ? "Пока нет любимых треков" : "Ничего не найдено")
+                                    .font(.headline)
+                                    .foregroundStyle(Theme.foreground)
+                                Text(filterText.isEmpty
+                                     ? "Ставь лайки трекам в поиске или в плеере - они сразу появятся здесь"
+                                     : "Попробуй другой запрос")
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.foregroundDim)
+                                    .multilineTextAlignment(.center)
                             }
-
-                            if !appState.hiddenPlaylists.isEmpty {
-                                DisclosureGroup(
-                                    isExpanded: $showHiddenSection,
-                                    content: {
-                                        LazyVStack(spacing: 8) {
-                                            ForEach(appState.hiddenPlaylists) { playlist in
-                                                playlistRow(playlist)
-                                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 44)
+                            .padding(.horizontal, 16)
+                        } else {
+                            LazyVStack(spacing: 2) {
+                                ForEach(Array(filteredTracks.enumerated()), id: \.element.id) { idx, track in
+                                    TrackRowView(
+                                        track: track,
+                                        onTap: {
+                                            Task { await player.play(tracks: filteredTracks, startIndex: idx) }
+                                        },
+                                        onOpenArtist: { artist in
+                                            path.append(AppRoute.artist(artist.id, artist.name))
+                                        },
+                                        onOpenAlbum: { albumId, title in
+                                            path.append(AppRoute.album(albumId, title))
                                         }
-                                        .padding(.top, 8)
-                                    },
-                                    label: {
-                                        HStack(spacing: 6) {
-                                            Image(systemName: "eye.slash")
-                                                .font(.caption)
-                                            Text("Скрытые плейлисты (\(appState.hiddenPlaylists.count))")
-                                                .font(.subheadline.weight(.medium))
-                                        }
-                                        .foregroundStyle(Theme.foregroundDim)
-                                    }
-                                )
-                                .tint(settings.accentColor)
-                                .padding(.top, 6)
+                                    )
+                                }
                             }
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .padding(.bottom, 28)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 10)
-                .padding(.bottom, 24)
-                }
+                .scrollDismissesKeyboard(.interactively)
                 .background(Theme.background.ignoresSafeArea())
+                .toolbar(.hidden, for: .navigationBar)
+                .refreshable {
+                    await appState.refreshLibrary()
+                }
                 .onChange(of: appState.tabResetCounts[.library]) { _ in
                     if !path.isEmpty {
                         path = NavigationPath()
@@ -188,25 +215,12 @@ struct LibraryView: View {
                     }
                 }
             }
-            .navigationTitle("Медиатека")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        newPlaylistTitle = ""
-                        showCreatePlaylistAlert = true
-                    } label: {
-                        Image(systemName: "plus")
-                            .foregroundStyle(settings.accentColor)
-                    }
-                }
-            }
-            .refreshable {
-                await appState.refreshLibrary()
-            }
             .navigationDestination(for: AppRoute.self) { route in
                 switch route {
                 case .likedTracks:
                     LikedTracksView(path: $path)
+                case .playlists:
+                    PlaylistsListView(path: $path)
                 case .likedAlbums:
                     LikedAlbumsView(path: $path)
                 case .likedArtists:
@@ -223,72 +237,165 @@ struct LibraryView: View {
                     ArtistTracksView(artistId: id, artistName: name, path: $path)
                 }
             }
-            .alert("Новый плейлист", isPresented: $showCreatePlaylistAlert) {
-                TextField("Название плейлиста", text: $newPlaylistTitle)
-                Button("Отмена", role: .cancel) {}
-                Button("Создать") {
-                    let title = newPlaylistTitle
-                    Task { await appState.createPlaylist(title: title) }
-                }
-            }
-            .alert("Переименовать плейлист", isPresented: Binding(
-                get: { playlistToRename != nil },
-                set: { if !$0 { playlistToRename = nil } }
-            )) {
-                TextField("Новое название", text: $renameText)
-                Button("Отмена", role: .cancel) { playlistToRename = nil }
-                Button("Сохранить") {
-                    if let target = playlistToRename {
-                        let newTitle = renameText
-                        playlistToRename = nil
-                        Task { await appState.renamePlaylist(target, to: newTitle) }
-                    }
-                }
-            }
-            .alert("Удалить плейлист?", isPresented: Binding(
-                get: { playlistToDelete != nil },
-                set: { if !$0 { playlistToDelete = nil } }
-            )) {
-                Button("Отмена", role: .cancel) { playlistToDelete = nil }
-                Button("Удалить", role: .destructive) {
-                    if let target = playlistToDelete {
-                        playlistToDelete = nil
-                        Task { await appState.deletePlaylist(target) }
-                    }
-                }
-            } message: {
-                Text("Плейлист «\(playlistToDelete?.title ?? "")» будет удалён из Яндекс Музыки.")
-            }
         }
     }
 
-    private func quickNavCard(title: String, subtitle: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func secondaryChip(title: String, count: Int?, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Image(systemName: icon)
-                        .font(.subheadline)
-                        .foregroundStyle(settings.accentColor)
-                    Spacer()
-                    Text(subtitle)
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(Theme.foregroundDim)
-                }
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(settings.accentColor)
                 Text(title)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.foreground)
-                    .lineLimit(1)
+                if let count, count > 0 {
+                    Text("\(count)")
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(Theme.foregroundDim)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Theme.surface2)
+                        .clipShape(Capsule())
+                }
             }
-            .padding(11)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
             .background(Theme.surface)
             .overlay(
-                RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous)
-                    .stroke(Theme.line, lineWidth: 1)
+                Capsule()
+                    .stroke(Theme.line, lineWidth: 0.9)
             )
-            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+            .clipShape(Capsule())
         }
         .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Secondary Playlists Management Screen
+
+struct PlaylistsListView: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var settings: SettingsStore
+    @Binding var path: NavigationPath
+
+    @State private var showCreatePlaylistAlert = false
+    @State private var newPlaylistTitle = ""
+    @State private var playlistToRename: YMPlaylist?
+    @State private var renameText = ""
+    @State private var playlistToDelete: YMPlaylist?
+    @State private var showHiddenSection = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if appState.isLoadingLibrary && appState.playlists.isEmpty {
+                    HStack {
+                        ProgressView().tint(settings.accentColor)
+                        Text("Загружаем плейлисты...")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.foregroundDim)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 40)
+                } else if appState.playlists.isEmpty {
+                    Text("У вас пока нет плейлистов")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.foregroundDim)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 36)
+                        .background(Theme.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                } else {
+                    LazyVStack(spacing: 8) {
+                        ForEach(appState.visiblePlaylists) { playlist in
+                            playlistRow(playlist)
+                        }
+                    }
+
+                    if !appState.hiddenPlaylists.isEmpty {
+                        DisclosureGroup(
+                            isExpanded: $showHiddenSection,
+                            content: {
+                                LazyVStack(spacing: 8) {
+                                    ForEach(appState.hiddenPlaylists) { playlist in
+                                        playlistRow(playlist)
+                                    }
+                                }
+                                .padding(.top, 8)
+                            },
+                            label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "eye.slash")
+                                        .font(.caption)
+                                    Text("Скрытые плейлисты (\(appState.hiddenPlaylists.count))")
+                                        .font(.subheadline.weight(.medium))
+                                }
+                                .foregroundStyle(Theme.foregroundDim)
+                            }
+                        )
+                        .tint(settings.accentColor)
+                        .padding(.top, 6)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 28)
+        }
+        .background(Theme.background.ignoresSafeArea())
+        .navigationTitle("Плейлисты")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    newPlaylistTitle = ""
+                    showCreatePlaylistAlert = true
+                } label: {
+                    Image(systemName: "plus")
+                        .foregroundStyle(settings.accentColor)
+                }
+            }
+        }
+        .refreshable {
+            await appState.refreshLibrary()
+        }
+        .alert("Новый плейлист", isPresented: $showCreatePlaylistAlert) {
+            TextField("Название плейлиста", text: $newPlaylistTitle)
+            Button("Отмена", role: .cancel) {}
+            Button("Создать") {
+                let title = newPlaylistTitle
+                Task { await appState.createPlaylist(title: title) }
+            }
+        }
+        .alert("Переименовать плейлист", isPresented: Binding(
+            get: { playlistToRename != nil },
+            set: { if !$0 { playlistToRename = nil } }
+        )) {
+            TextField("Новое название", text: $renameText)
+            Button("Отмена", role: .cancel) { playlistToRename = nil }
+            Button("Сохранить") {
+                if let target = playlistToRename {
+                    let newTitle = renameText
+                    playlistToRename = nil
+                    Task { await appState.renamePlaylist(target, to: newTitle) }
+                }
+            }
+        }
+        .alert("Удалить плейлист?", isPresented: Binding(
+            get: { playlistToDelete != nil },
+            set: { if !$0 { playlistToDelete = nil } }
+        )) {
+            Button("Отмена", role: .cancel) { playlistToDelete = nil }
+            Button("Удалить", role: .destructive) {
+                if let target = playlistToDelete {
+                    playlistToDelete = nil
+                    Task { await appState.deletePlaylist(target) }
+                }
+            }
+        } message: {
+            Text("Плейлист «\(playlistToDelete?.title ?? "")» будет удалён из Яндекс Музыки.")
+        }
     }
 
     private func playlistRow(_ playlist: YMPlaylist) -> some View {

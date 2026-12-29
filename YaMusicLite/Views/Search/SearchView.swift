@@ -163,6 +163,8 @@ struct SearchView: View {
                 switch route {
                 case .likedTracks:
                     LikedTracksView(path: $path)
+                case .playlists:
+                    PlaylistsListView(path: $path)
                 case .likedAlbums:
                     LikedAlbumsView(path: $path)
                 case .likedArtists:

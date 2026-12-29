@@ -122,7 +122,22 @@ enum PersistenceStore {
               let tracks = try? JSONDecoder().decode([YMTrack].self, from: data) else {
             return []
         }
-        return tracks
+        return tracks.map { track in
+            let rawArtist = track.artists.first?.name ?? ""
+            let cleaned = ExternalAudioService.normalizeExternalMetadata(rawTitle: track.title, rawArtist: rawArtist)
+            let prefix = track.id.hasPrefix("yt:") ? "ext_yt:" : "ext_sc:"
+            return YMTrack(
+                id: track.id,
+                title: cleaned.title,
+                artists: [YMArtist(id: "\(prefix)\(cleaned.artist.lowercased())", name: cleaned.artist, coverURL: track.artists.first?.coverURL)],
+                albumId: track.albumId,
+                albumTitle: track.albumTitle,
+                coverURL: track.coverURL,
+                coverURLLarge: track.coverURLLarge,
+                durationMs: track.durationMs,
+                available: track.available
+            )
+        }
     }
 
     static func clearLikedExternalTracks() {

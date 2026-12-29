@@ -7,11 +7,11 @@ enum MainTab: Hashable {
     case home
     case search
     case library
-    case settings
 }
 
 enum AppRoute: Hashable {
     case likedTracks
+    case playlists
     case likedAlbums
     case likedArtists
     case stats
@@ -30,12 +30,12 @@ final class AppState: ObservableObject {
 
     @Published var selectedTab: MainTab = .home
     @Published var showFullPlayer: Bool = false
+    @Published var showSettings: Bool = false
     @Published var pendingRoute: AppRoute?
     @Published var tabResetCounts: [MainTab: Int] = [
         .home: 0,
         .search: 0,
-        .library: 0,
-        .settings: 0
+        .library: 0
     ]
 
     func resetTab(_ tab: MainTab) {
@@ -197,6 +197,7 @@ final class AppState: ObservableObject {
         wheelItems = []
         stations = []
         showFullPlayer = false
+        showSettings = false
         isAuthenticated = false
         selectedTab = .home
     }

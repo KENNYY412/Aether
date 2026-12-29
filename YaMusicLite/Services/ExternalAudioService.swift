@@ -192,7 +192,10 @@ actor ExternalAudioService {
             let trackId = "sc:\(rawId)"
             scTranscodingsByTrackId[trackId] = transcodings
 
-            let artistName = item["user"]?["username"]?.strictString ?? "SoundCloud"
+            let rawArtist = item["user"]?["username"]?.strictString ?? "SoundCloud"
+            let cleaned = Self.normalizeExternalMetadata(rawTitle: title, rawArtist: rawArtist)
+            let cleanTitle = cleaned.title
+            let cleanArtist = cleaned.artist
             let rawArt = item["artwork_url"]?.strictString ?? item["user"]?["avatar_url"]?.strictString
             let artSmall = rawArt?.replacingOccurrences(of: "-large", with: "-t300x300")
             let artLarge = rawArt?.replacingOccurrences(of: "-large", with: "-t500x500")
@@ -203,13 +206,13 @@ actor ExternalAudioService {
 
             var score = log10(plays + 1.0) * 6.0 + log10(likes + 1.0) * 4.0
             if verified { score += 12.0 }
-            score += Self.textMatchScore(title: title, artist: artistName, queryTokens: queryTokens, lowerQuery: lowerQuery)
+            score += Self.textMatchScore(title: cleanTitle, artist: cleanArtist, queryTokens: queryTokens, lowerQuery: lowerQuery)
             score -= Self.junkPenalty(title: title, lowerQuery: lowerQuery)
 
             let track = YMTrack(
                 id: trackId,
-                title: title,
-                artists: [YMArtist(id: "ext_sc:\(artistName.lowercased())", name: artistName, coverURL: nil)],
+                title: cleanTitle,
+                artists: [YMArtist(id: "ext_sc:\(cleanArtist.lowercased())", name: cleanArtist, coverURL: nil)],
                 albumId: nil,
                 albumTitle: "SoundCloud",
                 coverURL: artSmall,
@@ -463,12 +466,13 @@ actor ExternalAudioService {
             }
         }
 
+        let cleaned = normalizeExternalMetadata(rawTitle: title, rawArtist: artist)
         let thumbSmall = "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg"
         let thumbLarge = "https://i.ytimg.com/vi/\(videoId)/maxresdefault.jpg"
         return YMTrack(
             id: "yt:\(videoId)",
-            title: title,
-            artists: [YMArtist(id: "ext_yt:\(artist.lowercased())", name: artist, coverURL: nil)],
+            title: cleaned.title,
+            artists: [YMArtist(id: "ext_yt:\(cleaned.artist.lowercased())", name: cleaned.artist, coverURL: nil)],
             albumId: nil,
             albumTitle: "YouTube Music",
             coverURL: thumbSmall,
@@ -543,20 +547,10 @@ actor ExternalAudioService {
             return nil
         }
 
-        // Clean split of "Artist - Song Title" when present
-        var artistName = rawChannel.replacingOccurrences(of: " - Topic", with: "")
-        var trackTitle = rawTitle
-        for sep in [" - ", " — ", " – "] {
-            if let range = rawTitle.range(of: sep) {
-                let left = String(rawTitle[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-                let right = String(rawTitle[range.upperBound...]).trimmingCharacters(in: .whitespaces)
-                if !left.isEmpty && !right.isEmpty && left.count <= 40 {
-                    artistName = left
-                    trackTitle = right
-                    break
-                }
-            }
-        }
+        // Clean split of "Artist - Song Title" & strip junk suffixes
+        let cleaned = normalizeExternalMetadata(rawTitle: rawTitle, rawArtist: rawChannel)
+        let artistName = cleaned.artist
+        let trackTitle = cleaned.title
 
         var score: Double = 0
         // Official Artist Channel / Topic / VEVO / music keywords boost
@@ -597,6 +591,82 @@ actor ExternalAudioService {
             available: true
         )
         return (score, track)
+    }
+
+    // MARK: - Metadata Normalization (SoundCloud & YouTube)
+
+    /// Separates "Artist - Track Title" duplicates and strips noisy video/audio tags.
+    nonisolated static func normalizeExternalMetadata(rawTitle: String, rawArtist: String) -> (title: String, artist: String) {
+        let fallbackArtist = rawArtist
+            .replacingOccurrences(of: " - Topic", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: " Official", with: "", options: .caseInsensitive)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 1. Strip noisy bracketed tags like [Official Audio], (Official Video), (Lyrics), [Новый трек], (HQ)
+        var workingTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let junkPatterns = [
+            #"(?i)\s*[\(\[]\s*(official\s*(music\s*)?(video|audio|lyric\s*video|visualizer)|lyrics?|audio|hd|hq|4k|clip|клип|новый\s*трек|премьера(\s*трека)?|full\s*version)\s*[\)\]]"#,
+            #"(?i)\s*【[^】]*(official|audio|video|lyrics)[^】]*】"#
+        ]
+        for pattern in junkPatterns {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let range = NSRange(workingTitle.startIndex..., in: workingTitle)
+                workingTitle = regex.stringByReplacingMatches(in: workingTitle, range: range, withTemplate: "")
+            }
+        }
+        workingTitle = workingTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if workingTitle.isEmpty {
+            workingTitle = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        // 2. Try splitting by standard spaced separators (" - ", " – ", " — ", " | ")
+        let spacedSeps = [" - ", " – ", " — ", " ― ", " | "]
+        for sep in spacedSeps {
+            if let range = workingTitle.range(of: sep) {
+                let left = String(workingTitle[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let right = String(workingTitle[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !left.isEmpty, !right.isEmpty else { continue }
+
+                let normFallback = fallbackArtist.lowercased()
+                let normLeft = left.lowercased()
+                let normRight = right.lowercased()
+
+                // Reversed format "Track Title - Artist" when right side matches channel/uploader
+                if !normFallback.isEmpty && normRight == normFallback && normLeft != normFallback {
+                    return (title: left, artist: fallbackArtist)
+                }
+
+                // Standard format "Artist - Track Title"
+                if left.count <= 48 {
+                    let chosenArtist: String
+                    if !normFallback.isEmpty && normLeft == normFallback {
+                        chosenArtist = fallbackArtist
+                    } else {
+                        chosenArtist = left
+                    }
+                    return (title: right, artist: chosenArtist)
+                }
+            }
+        }
+
+        // 3. Fallback: compact prefix without spaces like "FACE-ЛАБИРИНТ" or "FACE: ЛАБИРИНТ" when prefix matches artist
+        if !fallbackArtist.isEmpty {
+            let lowerTitle = workingTitle.lowercased()
+            let lowerArtist = fallbackArtist.lowercased()
+            if lowerTitle.hasPrefix(lowerArtist) && workingTitle.count > fallbackArtist.count {
+                let afterIndex = workingTitle.index(workingTitle.startIndex, offsetBy: fallbackArtist.count)
+                let rest = String(workingTitle[afterIndex...]).trimmingCharacters(in: .whitespaces)
+                let seps: Set<Character> = ["-", "–", "—", ":", "|"]
+                if let first = rest.first, seps.contains(first) {
+                    let stripped = String(rest.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !stripped.isEmpty {
+                        return (title: stripped, artist: fallbackArtist)
+                    }
+                }
+            }
+        }
+
+        return (title: workingTitle, artist: fallbackArtist.isEmpty ? "Неизвестный исполнитель" : fallbackArtist)
     }
 
     // MARK: - Ranking Helpers

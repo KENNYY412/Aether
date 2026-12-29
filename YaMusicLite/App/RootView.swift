@@ -53,6 +53,14 @@ struct RootView: View {
                 .environmentObject(appState.player)
                 .environmentObject(appState.settings)
         }
+        .sheet(isPresented: $appState.showSettings) {
+            SettingsView()
+                .environmentObject(appState)
+                .environmentObject(appState.player)
+                .environmentObject(appState.settings)
+                .preferredColorScheme(.dark)
+                .tint(settings.accentColor)
+        }
     }
 }
 
@@ -77,11 +85,6 @@ private struct MainTabScaffold: View {
                     .opacity(appState.selectedTab == .library ? 1 : 0)
                     .allowsHitTesting(appState.selectedTab == .library)
                     .zIndex(appState.selectedTab == .library ? 1 : 0)
-
-                SettingsView()
-                    .opacity(appState.selectedTab == .settings ? 1 : 0)
-                    .allowsHitTesting(appState.selectedTab == .settings)
-                    .zIndex(appState.selectedTab == .settings ? 1 : 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -109,8 +112,7 @@ private struct CustomTabBar: View {
         HStack(spacing: 0) {
             tabItem(.home, title: "Главная", activeIcon: "house.fill", inactiveIcon: "house")
             tabItem(.search, title: "Поиск", activeIcon: "magnifyingglass", inactiveIcon: "magnifyingglass")
-            tabItem(.library, title: "Медиатека", activeIcon: "rectangle.stack.fill", inactiveIcon: "rectangle.stack")
-            tabItem(.settings, title: "Настройки", activeIcon: "gearshape.fill", inactiveIcon: "gearshape")
+            tabItem(.library, title: "Медиатека", activeIcon: "heart.fill", inactiveIcon: "heart")
         }
         .padding(.top, 9)
         .padding(.bottom, 6)

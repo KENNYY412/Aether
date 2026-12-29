@@ -4,6 +4,7 @@ struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: AudioPlayerService
     @EnvironmentObject private var settings: SettingsStore
+    @Environment(\.dismiss) private var dismiss
 
     @State private var geniusTokenInput = ""
     @State private var audioCacheBytes: UInt64 = 0
@@ -298,19 +299,18 @@ struct SettingsView: View {
             .scrollDismissesKeyboard(.interactively)
             .background(Theme.background.ignoresSafeArea())
             .navigationTitle("Настройки")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") {
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
             .task {
                 await refreshCacheSizes()
             }
-                .onChange(of: appState.selectedTab) { newTab in
-                    if newTab == .settings {
-                        Task { await refreshCacheSizes() }
-                    }
-                }
-                .onChange(of: appState.tabResetCounts[.settings]) { _ in
-                    withAnimation(.easeOut(duration: 0.24)) {
-                        scrollProxy.scrollTo("settingsTop", anchor: .top)
-                    }
-                }
             }
             .sheet(isPresented: $showCustomizeHome) {
                 HomeCustomizeSheet()
