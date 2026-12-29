@@ -4,6 +4,7 @@ struct ArtistDetailView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: AudioPlayerService
     @EnvironmentObject private var settings: SettingsStore
+    @Environment(\.openURL) private var openURL
 
     let artistId: String
     let initialName: String?
@@ -13,10 +14,11 @@ struct ArtistDetailView: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var showPhotoViewer = false
+    @State private var showAboutSheet = false
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 22) {
                 if isLoading {
                     ProgressView()
                         .tint(settings.accentColor)
@@ -29,134 +31,10 @@ struct ArtistDetailView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.top, 40)
                 } else if let detail {
-                    VStack(spacing: 12) {
-                        ZStack(alignment: .bottomTrailing) {
-                            CachedAsyncImage(urlString: detail.coverURL, cornerRadius: 80, placeholderIcon: "person.fill")
-                                .frame(width: 156, height: 156)
-                                .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+                    // Mashiro-inspired Rich Artist Header Card
+                    artistHeader(detail)
 
-                            if detail.coverImages.count > 1 {
-                                Text("\(detail.coverImages.count) фото")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(Color.white)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(Color.black.opacity(0.7))
-                                    .overlay(Capsule().stroke(Color.white.opacity(0.2), lineWidth: 0.7))
-                                    .clipShape(Capsule())
-                                    .offset(x: -4, y: -4)
-                            }
-                        }
-                        .contentShape(Circle())
-                        .onTapGesture {
-                            if !detail.coverImages.isEmpty || detail.coverURL != nil {
-                                showPhotoViewer = true
-                            }
-                        }
-
-                        Text(detail.name)
-                            .font(.title2.bold())
-                            .foregroundStyle(Theme.foreground)
-                            .multilineTextAlignment(.center)
-
-                        if let statsLine = statsString(for: detail) {
-                            Text(statsLine)
-                                .font(.caption)
-                                .foregroundStyle(Theme.foregroundDim)
-                        }
-
-                        if !detail.genres.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(detail.genres.prefix(5), id: \.self) { genre in
-                                        Text(genre)
-                                            .font(.caption2.weight(.medium))
-                                            .foregroundStyle(Theme.foregroundDim)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 4)
-                                            .background(Theme.surface2)
-                                            .clipShape(Capsule())
-                                    }
-                                }
-                            }
-                        }
-
-                        HStack(spacing: 10) {
-                            Button {
-                                Task { await player.play(tracks: detail.popularTracks, startIndex: 0) }
-                            } label: {
-                                Label("Популярное", systemImage: "play.fill")
-                                    .font(.subheadline.weight(.bold))
-                                    .foregroundStyle(settings.accentForegroundColor)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(settings.accentColor)
-                                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(detail.popularTracks.isEmpty)
-
-                            Button {
-                                Task {
-                                    await player.startWave(
-                                        station: "artist:\(detail.id)",
-                                        name: "Волна: \(detail.name)"
-                                    )
-                                }
-                            } label: {
-                                Label("Волна", systemImage: "waveform")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Theme.foreground)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(Theme.surface2)
-                                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-
-                            let liked = appState.isArtistLiked(detail.id)
-                            Button {
-                                let artistModel = YMArtist(id: detail.id, name: detail.name, coverURL: detail.coverURL)
-                                Task { await appState.toggleArtistLike(artistModel) }
-                            } label: {
-                                Image(systemName: liked ? "heart.fill" : "heart")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundStyle(liked ? settings.accentColor : Theme.foreground)
-                                    .frame(width: 46, height: 44)
-                                    .background(Theme.surface2)
-                                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        if !detail.links.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    ForEach(detail.links) { link in
-                                        if let url = URL(string: link.href) {
-                                            Link(destination: url) {
-                                                HStack(spacing: 5) {
-                                                    Image(systemName: iconForArtistLink(link))
-                                                        .font(.caption2)
-                                                    Text(labelForArtistLink(link))
-                                                        .font(.caption.weight(.medium))
-                                                }
-                                                .foregroundStyle(Theme.foreground)
-                                                .padding(.horizontal, 11)
-                                                .padding(.vertical, 6)
-                                                .background(Theme.surface)
-                                                .overlay(Capsule().stroke(Theme.line, lineWidth: 0.9))
-                                                .clipShape(Capsule())
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 8)
-
+                    // Popular Tracks + "Показать все"
                     if !detail.popularTracks.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             SectionHeaderView(
@@ -184,7 +62,9 @@ struct ArtistDetailView: View {
                                 path.append(AppRoute.artistTracks(detail.id, detail.name))
                             } label: {
                                 HStack(spacing: 6) {
-                                    let countSuffix = (detail.tracksCount ?? 0) > 0 ? " (\(detail.tracksCount!))" : ""
+                                    let countSuffix = (detail.tracksCount ?? 0) > 0
+                                        ? " (\(YMTimeFormat.spacedNumber(detail.tracksCount!)))"
+                                        : ""
                                     Text("Показать все треки\(countSuffix)")
                                         .font(.subheadline.weight(.semibold))
                                     Image(systemName: "chevron.right")
@@ -205,16 +85,20 @@ struct ArtistDetailView: View {
                         }
                     }
 
+                    // Albums & Releases Grid
                     if !detail.albums.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            SectionHeaderView(title: "Альбомы")
+                            let albTitle = (detail.albumsCount ?? 0) > 0
+                                ? "Альбомы и релизы (\(YMTimeFormat.spacedNumber(detail.albumsCount!)))"
+                                : "Альбомы и релизы"
+                            SectionHeaderView(title: albTitle)
                             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 14) {
-                                ForEach(detail.albums.prefix(20)) { album in
+                                ForEach(detail.albums.prefix(24)) { album in
                                     Button {
                                         path.append(AppRoute.album(album.id, album.title))
                                     } label: {
                                         VStack(alignment: .leading, spacing: 6) {
-                                            CachedAsyncImage(urlString: album.coverURL, cornerRadius: 10)
+                                            CachedAsyncImage(urlString: album.coverURL, cornerRadius: 12)
                                                 .aspectRatio(1, contentMode: .fit)
                                             Text(album.title)
                                                 .font(.subheadline.weight(.semibold))
@@ -232,14 +116,93 @@ struct ArtistDetailView: View {
                             }
                         }
                     }
+
+                    // Similar Artists Shelf
+                    if !detail.similarArtists.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            SectionHeaderView(title: "Похожие артисты")
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 14) {
+                                    ForEach(detail.similarArtists) { sim in
+                                        Button {
+                                            path.append(AppRoute.artist(sim.id, sim.name))
+                                        } label: {
+                                            VStack(spacing: 7) {
+                                                CachedAsyncImage(urlString: sim.coverURL, cornerRadius: 42, placeholderIcon: "person.fill")
+                                                    .frame(width: 84, height: 84)
+                                                Text(sim.name)
+                                                    .font(.caption.weight(.medium))
+                                                    .foregroundStyle(Theme.foreground)
+                                                    .lineLimit(1)
+                                                    .frame(width: 88)
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 24)
+            .padding(.bottom, 28)
         }
         .background(Theme.background.ignoresSafeArea())
         .navigationTitle(detail?.name ?? initialName ?? "Артист")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let detail {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Menu {
+                        if !detail.popularTracks.isEmpty {
+                            Button {
+                                for track in detail.popularTracks {
+                                    player.addToQueue(track)
+                                }
+                                appState.showToast("Популярные треки добавлены в очередь")
+                            } label: {
+                                Label("Популярное в очередь", systemImage: "text.append")
+                            }
+                        }
+
+                        Button {
+                            path.append(AppRoute.artistTracks(detail.id, detail.name))
+                        } label: {
+                            Label("Все треки артиста", systemImage: "music.note.list")
+                        }
+
+                        if !detail.coverImages.isEmpty || detail.coverURL != nil {
+                            Button {
+                                showPhotoViewer = true
+                            } label: {
+                                Label(
+                                    detail.coverImages.count > 1
+                                        ? "Все фото артиста (\(detail.coverImages.count))"
+                                        : "Открыть фото",
+                                    systemImage: "photo.on.rectangle"
+                                )
+                            }
+                        }
+
+                        Button {
+                            showAboutSheet = true
+                        } label: {
+                            Label("Подробнее об артисте", systemImage: "info.circle")
+                        }
+
+                        if let shareURL = URL(string: "https://music.yandex.ru/artist/\(detail.id)") {
+                            ShareLink(item: shareURL) {
+                                Label("Поделиться", systemImage: "square.and.arrow.up")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .foregroundStyle(settings.accentColor)
+                    }
+                }
+            }
+        }
         .fullScreenCover(isPresented: $showPhotoViewer) {
             let photos: [String] = {
                 if let imgs = detail?.coverImages, !imgs.isEmpty { return imgs }
@@ -248,9 +211,220 @@ struct ArtistDetailView: View {
             }()
             FullScreenImageViewer(imageURLs: photos, title: detail?.name)
         }
+        .sheet(isPresented: $showAboutSheet) {
+            if let detail {
+                ArtistAboutSheet(detail: detail)
+                    .environmentObject(settings)
+            }
+        }
         .task {
             await load()
         }
+    }
+
+    // MARK: - Rich Mashiro-Style Artist Header
+
+    private func artistHeader(_ detail: YMArtistDetail) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 14) {
+                // Rounded-square artist photo with "N фото" badge (like mashiro)
+                ZStack(alignment: .bottomTrailing) {
+                    CachedAsyncImage(urlString: detail.coverURL, cornerRadius: 18, placeholderIcon: "person.fill")
+                        .frame(width: 118, height: 118)
+                        .shadow(color: .black.opacity(0.45), radius: 12, y: 5)
+
+                    if detail.coverImages.count > 1 {
+                        Text("\(detail.coverImages.count) фото")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.72))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .padding(6)
+                    }
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .onTapGesture {
+                    if !detail.coverImages.isEmpty || detail.coverURL != nil {
+                        showPhotoViewer = true
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    // Eyebrow: Артист · rusrap / rap / reggaeton
+                    Text(eyebrowLine(for: detail))
+                        .font(.caption)
+                        .foregroundStyle(Theme.foregroundDim)
+                        .lineLimit(2)
+
+                    Text(detail.name)
+                        .font(.title2.bold())
+                        .foregroundStyle(Theme.foreground)
+                        .lineLimit(2)
+
+                    // Exact spaced metrics: listeners, likes, tracks, albums
+                    let metrics = fullMetricsString(for: detail)
+                    if !metrics.isEmpty {
+                        Text(metrics)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(Theme.foreground.opacity(0.82))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            // Primary action row: Слушать, Перемешать, Волна, Лайк
+            HStack(spacing: 8) {
+                Button {
+                    Task { await player.play(tracks: detail.popularTracks, startIndex: 0) }
+                } label: {
+                    Label("Слушать", systemImage: "play.fill")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(settings.accentForegroundColor)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(settings.accentColor)
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(detail.popularTracks.isEmpty)
+
+                Button {
+                    Task { await player.playShuffled(tracks: detail.popularTracks) }
+                } label: {
+                    Image(systemName: "shuffle")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.foreground)
+                        .frame(width: 44, height: 42)
+                        .background(Theme.surface2)
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(detail.popularTracks.isEmpty)
+
+                Button {
+                    Task {
+                        await player.startWave(
+                            station: "artist:\(detail.id)",
+                            name: "Волна: \(detail.name)"
+                        )
+                    }
+                } label: {
+                    Label("Волна", systemImage: "waveform")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.foreground)
+                        .padding(.horizontal, 14)
+                        .frame(height: 42)
+                        .background(Theme.surface2)
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                let liked = appState.isArtistLiked(detail.id)
+                Button {
+                    let artistModel = YMArtist(id: detail.id, name: detail.name, coverURL: detail.coverURL)
+                    Task { await appState.toggleArtistLike(artistModel) }
+                } label: {
+                    Image(systemName: liked ? "heart.fill" : "heart")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(liked ? settings.accentColor : Theme.foreground)
+                        .frame(width: 44, height: 42)
+                        .background(Theme.surface2)
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
+            // Secondary mashiro chips: "Ссылки и соцсети (N)" + "Подробнее"
+            HStack(spacing: 8) {
+                if !detail.links.isEmpty {
+                    Menu {
+                        ForEach(detail.links) { link in
+                            if let url = URL(string: link.href) {
+                                Button {
+                                    openURL(url)
+                                } label: {
+                                    Label(labelForArtistLink(link), systemImage: iconForArtistLink(link))
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("Ссылки и соцсети")
+                                .font(.caption.weight(.semibold))
+                            Text("\(detail.links.count)")
+                                .font(.caption2.bold().monospacedDigit())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.white.opacity(0.1))
+                                .clipShape(Capsule())
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(Theme.foreground)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Theme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(Theme.line, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+
+                Button {
+                    showAboutSheet = true
+                } label: {
+                    Text("Подробнее")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.foreground)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Theme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(Theme.line, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+            }
+
+            // Release labels footer line (exactly like mashiro's "Лейблы релизов: ...")
+            if !detail.labels.isEmpty {
+                Text("Лейблы релизов: \(detail.labels.prefix(5).joined(separator: ", "))")
+                    .font(.caption)
+                    .foregroundStyle(Theme.foregroundDim)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.top, 8)
+    }
+
+    private func eyebrowLine(for artist: YMArtistDetail) -> String {
+        if artist.genres.isEmpty { return "Артист" }
+        return "Артист · \(artist.genres.prefix(4).joined(separator: " / "))"
+    }
+
+    private func fullMetricsString(for artist: YMArtistDetail) -> String {
+        var parts: [String] = []
+        if let listeners = artist.listeners, listeners > 0 {
+            parts.append("\(YMTimeFormat.plural(listeners, "слушатель", "слушателя", "слушателей")) в месяц")
+        }
+        if let likes = artist.likes, likes > 0 {
+            parts.append(YMTimeFormat.plural(likes, "лайк", "лайка", "лайков"))
+        }
+        if let tracks = artist.tracksCount, tracks > 0 {
+            parts.append(YMTimeFormat.plural(tracks, "трек", "трека", "треков"))
+        }
+        if let albums = artist.albumsCount, albums > 0 {
+            parts.append(YMTimeFormat.plural(albums, "альбом", "альбома", "альбомов"))
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func iconForArtistLink(_ link: YMArtistLink) -> String {
@@ -273,17 +447,6 @@ struct ArtistDetailView: View {
         return link.title
     }
 
-    private func statsString(for artist: YMArtistDetail) -> String? {
-        var parts: [String] = []
-        if let listeners = artist.listeners, listeners > 0 {
-            parts.append("\(YMTimeFormat.compactCount(listeners)) слушателей в месяц")
-        }
-        if let likes = artist.likes, likes > 0 {
-            parts.append("\(YMTimeFormat.compactCount(likes)) лайков")
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " - ")
-    }
-
     private func load() async {
         isLoading = true
         errorMessage = nil
@@ -293,5 +456,113 @@ struct ArtistDetailView: View {
             errorMessage = error.localizedDescription
         }
         isLoading = false
+    }
+}
+
+// MARK: - Artist "Подробнее" Sheet
+
+private struct ArtistAboutSheet: View {
+    @EnvironmentObject private var settings: SettingsStore
+    @Environment(\.dismiss) private var dismiss
+
+    let detail: YMArtistDetail
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Статистика") {
+                    if let listeners = detail.listeners, listeners > 0 {
+                        statRow("Слушателей в месяц", value: YMTimeFormat.spacedNumber(listeners))
+                    }
+                    if let delta = detail.listenersDelta, delta != 0 {
+                        let sign = delta > 0 ? "+" : ""
+                        statRow(
+                            "Изменение за месяц",
+                            value: "\(sign)\(YMTimeFormat.spacedNumber(delta))",
+                            valueColor: delta > 0 ? Theme.success : Theme.danger
+                        )
+                    }
+                    if let likes = detail.likes, likes > 0 {
+                        statRow("Лайков", value: YMTimeFormat.spacedNumber(likes))
+                    }
+                    if let tracks = detail.tracksCount, tracks > 0 {
+                        statRow("Треков", value: YMTimeFormat.spacedNumber(tracks))
+                    }
+                    if let albums = detail.albumsCount, albums > 0 {
+                        statRow("Альбомов и релизов", value: YMTimeFormat.spacedNumber(albums))
+                    }
+                }
+
+                if !detail.genres.isEmpty {
+                    Section("Жанры") {
+                        Text(detail.genres.joined(separator: " / "))
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.foreground)
+                            .listRowBackground(Theme.surface)
+                    }
+                }
+
+                if !detail.labels.isEmpty {
+                    Section("Лейблы релизов") {
+                        Text(detail.labels.joined(separator: ", "))
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.foreground)
+                            .listRowBackground(Theme.surface)
+                    }
+                }
+
+                if let desc = detail.description, !desc.isEmpty {
+                    Section("Описание") {
+                        Text(desc)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.foreground)
+                            .listRowBackground(Theme.surface)
+                    }
+                }
+
+                if !detail.links.isEmpty {
+                    Section("Ссылки и соцсети") {
+                        ForEach(detail.links) { link in
+                            if let url = URL(string: link.href) {
+                                Link(destination: url) {
+                                    HStack {
+                                        Text(link.title)
+                                            .foregroundStyle(Theme.foreground)
+                                        Spacer()
+                                        Image(systemName: "arrow.up.right")
+                                            .font(.caption)
+                                            .foregroundStyle(settings.accentColor)
+                                    }
+                                }
+                                .listRowBackground(Theme.surface)
+                            }
+                        }
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background.ignoresSafeArea())
+            .navigationTitle(detail.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .tint(settings.accentColor)
+    }
+
+    private func statRow(_ label: String, value: String, valueColor: Color = Theme.foreground) -> some View {
+        HStack {
+            Text(label)
+                .foregroundStyle(Theme.foregroundDim)
+            Spacer()
+            Text(value)
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .foregroundStyle(valueColor)
+        }
+        .listRowBackground(Theme.surface)
     }
 }

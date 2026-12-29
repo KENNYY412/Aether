@@ -87,13 +87,16 @@ struct YMArtistDetail: Identifiable, Sendable {
     let coverImages: [String]
     let description: String?
     let listeners: Int64?
+    let listenersDelta: Int64?
     let likes: Int64?
     let tracksCount: Int64?
     let albumsCount: Int64?
     let genres: [String]
+    let labels: [String]
     let links: [YMArtistLink]
     let popularTracks: [YMTrack]
     let albums: [YMAlbumBrief]
+    let similarArtists: [YMArtist]
 }
 
 struct YMPlaylist: Codable, Identifiable, Hashable, Sendable {
@@ -384,6 +387,33 @@ enum YMTimeFormat {
             return String(format: "%.1fK", Double(value) / 1_000.0)
         }
         return String(value)
+    }
+
+    static func spacedNumber(_ value: Int64) -> String {
+        let negative = value < 0
+        let digits = String(abs(value))
+        var out = ""
+        let count = digits.count
+        for (i, ch) in digits.enumerated() {
+            if i > 0 && (count - i) % 3 == 0 {
+                out.append(" ")
+            }
+            out.append(ch)
+        }
+        return negative ? "-\(out)" : out
+    }
+
+    static func pluralWord(_ value: Int64, _ one: String, _ few: String, _ many: String) -> String {
+        let n = abs(value) % 100
+        let last = n % 10
+        if n >= 11 && n <= 19 { return many }
+        if last == 1 { return one }
+        if last >= 2 && last <= 4 { return few }
+        return many
+    }
+
+    static func plural(_ value: Int64, _ one: String, _ few: String, _ many: String) -> String {
+        "\(spacedNumber(value)) \(pluralWord(value, one, few, many))"
     }
 }
 

@@ -669,6 +669,7 @@ actor YandexAPIClient {
         let description = artistObj.string(at: ["description", "text"])
         let listeners = result["stats"]?["lastMonthListeners"]?.intValue
             ?? artistObj["ratings"]?["month"]?.intValue
+        let listenersDelta = result["stats"]?["lastMonthListenersDelta"]?.intValue
         let likes = artistObj["likesCount"]?.intValue ?? result["stats"]?["likesCount"]?.intValue
         let tracksCount = artistObj["counts"]?["tracks"]?.intValue
         let albumsCount = artistObj["counts"]?["directAlbums"]?.intValue
@@ -714,13 +715,27 @@ actor YandexAPIClient {
 
         var albums: [YMAlbumBrief] = []
         var seenAlbumIds: Set<String> = []
+        var labels: [String] = []
+        var seenLabels: Set<String> = []
+
         for key in ["albums", "alsoAlbums"] {
             for raw in result[key]?.arrayValue ?? [] {
                 if let brief = Self.parseAlbumBrief(raw), seenAlbumIds.insert(brief.id).inserted {
                     albums.append(brief)
                 }
+                for rawLabel in raw["labels"]?.arrayValue ?? [] {
+                    let labelName = (rawLabel.strictString ?? rawLabel["name"]?.strictString ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !labelName.isEmpty && seenLabels.insert(labelName.lowercased()).inserted {
+                        labels.append(labelName)
+                    }
+                }
             }
         }
+
+        let similarArtists = (result["similarArtists"]?.arrayValue ?? [])
+            .prefix(16)
+            .compactMap(Self.parseArtist)
 
         return YMArtistDetail(
             id: artistId,
@@ -729,13 +744,16 @@ actor YandexAPIClient {
             coverImages: coverImages,
             description: description,
             listeners: listeners,
+            listenersDelta: listenersDelta,
             likes: likes,
             tracksCount: tracksCount,
             albumsCount: albumsCount,
             genres: genres,
+            labels: labels,
             links: links,
             popularTracks: Array(popularTracks),
-            albums: albums
+            albums: albums,
+            similarArtists: Array(similarArtists)
         )
     }
 
