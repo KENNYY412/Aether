@@ -59,6 +59,8 @@ final class AudioPlayerService: ObservableObject {
     }
 
     var onDislikeAITrack: ((YMTrack) async -> Void)?
+    var onToggleLikeCurrentTrack: ((YMTrack) async -> Void)?
+    var isTrackLikedProvider: ((YMTrack) -> Bool)?
 
     private let api: YandexAPIClient
     private let streamService = YandexStreamService()
@@ -197,6 +199,29 @@ final class AudioPlayerService: ObservableObject {
             }
             return .success
         }
+
+        center.likeCommand.isEnabled = true
+        center.likeCommand.localizedTitle = "Нравится"
+        center.likeCommand.localizedShortTitle = "Нравится"
+        center.likeCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let track = self.currentTrack, !track.isExternal else { return }
+                await self.onToggleLikeCurrentTrack?(track)
+                self.refreshRemoteLikeState()
+            }
+            return .success
+        }
+    }
+
+    func refreshRemoteLikeState() {
+        let center = MPRemoteCommandCenter.shared()
+        guard let track = currentTrack, !track.isExternal else {
+            center.likeCommand.isEnabled = false
+            center.likeCommand.isActive = false
+            return
+        }
+        center.likeCommand.isEnabled = true
+        center.likeCommand.isActive = isTrackLikedProvider?(track) ?? false
     }
 
     private func observePlayerAndSession() {
@@ -1190,6 +1215,7 @@ final class AudioPlayerService: ObservableObject {
         }
 
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        refreshRemoteLikeState()
     }
 
     private func loadArtworkForNowPlaying(track: YMTrack) {

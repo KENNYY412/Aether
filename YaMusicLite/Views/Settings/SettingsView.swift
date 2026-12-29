@@ -14,12 +14,13 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                // Account Section
-                Section("Аккаунт") {
-                    HStack(spacing: 14) {
-                        CachedAsyncImage(urlString: appState.profile?.avatarURL, cornerRadius: 26, placeholderIcon: "person.fill")
-                            .frame(width: 52, height: 52)
+            ScrollViewReader { scrollProxy in
+                List {
+                    // Account Section
+                    Section("Аккаунт") {
+                        HStack(spacing: 14) {
+                            CachedAsyncImage(urlString: appState.profile?.avatarURL, cornerRadius: 26, placeholderIcon: "person.fill")
+                                .frame(width: 52, height: 52)
 
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
@@ -45,6 +46,7 @@ struct SettingsView: View {
                         }
                     }
                     .padding(.vertical, 4)
+                    .id("settingsTop")
                     .listRowBackground(Theme.surface)
 
                     Button(role: .destructive) {
@@ -272,6 +274,7 @@ struct SettingsView: View {
                         }
                     }
                     .padding(.vertical, 4)
+                    .id("settingsTop")
                     .listRowBackground(Theme.surface)
                 } header: {
                     Text("Genius API")
@@ -298,9 +301,15 @@ struct SettingsView: View {
             .task {
                 await refreshCacheSizes()
             }
-            .onChange(of: appState.selectedTab) { newTab in
-                if newTab == .settings {
-                    Task { await refreshCacheSizes() }
+                .onChange(of: appState.selectedTab) { newTab in
+                    if newTab == .settings {
+                        Task { await refreshCacheSizes() }
+                    }
+                }
+                .onChange(of: appState.tabResetCounts[.settings]) { _ in
+                    withAnimation(.easeOut(duration: 0.24)) {
+                        scrollProxy.scrollTo("settingsTop", anchor: .top)
+                    }
                 }
             }
             .sheet(isPresented: $showCustomizeHome) {

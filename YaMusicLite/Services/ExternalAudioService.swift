@@ -1,7 +1,7 @@
 import Foundation
 
 /// Multi-source external search & streaming for tracks removed from Yandex Music.
-/// Queries SoundCloud (api-v2 + HLS/MP3) and YouTube (InnerTube WEB search + IOS player M4A) in parallel.
+/// Queries SoundCloud (api-v2 + HLS/MP3) and YouTube (YouTube Music / music-filtered YouTube + IOS M4A player) in parallel.
 actor ExternalAudioService {
     static let shared = ExternalAudioService()
 
@@ -18,7 +18,6 @@ actor ExternalAudioService {
         let youtube: [YMTrack]
 
         var all: [YMTrack] {
-            // Interleave SoundCloud and YouTube so both appear immediately
             var merged: [YMTrack] = []
             let count = max(soundcloud.count, youtube.count)
             for i in 0..<count {
@@ -39,6 +38,9 @@ actor ExternalAudioService {
         let mimeType: String
     }
 
+    private static let desktopUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    private static let fallbackSCClientId = "wWpjnJprPZHR7iMxKjkXiVEcOEGPrC6t"
+
     private let session: URLSession
     private var cachedSCClientId: String?
     private let scClientIdKey = "ym_sc_public_client_id"
@@ -48,7 +50,7 @@ actor ExternalAudioService {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 12
         self.session = URLSession(configuration: config)
-        self.cachedSCClientId = UserDefaults.standard.string(forKey: scClientIdKey)
+        self.cachedSCClientId = UserDefaults.standard.string(forKey: scClientIdKey) ?? Self.fallbackSCClientId
     }
 
     // MARK: - Parallel Search
@@ -84,9 +86,11 @@ actor ExternalAudioService {
             return cid
         }
 
-        guard let homeURL = URL(string: "https://soundcloud.com") else { return nil }
+        // Must use a DESKTOP User-Agent so soundcloud.com serves desktop bundle URLs (not m.soundcloud.com)
+        guard let homeURL = URL(string: "https://soundcloud.com") else { return cachedSCClientId }
         var req = URLRequest(url: homeURL)
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+        req.setValue("text/html,application/xhtml+xml", forHTTPHeaderField: "Accept")
 
         guard let (htmlData, _) = try? await session.data(for: req),
               let html = String(data: htmlData, encoding: .utf8) else {
@@ -103,8 +107,10 @@ actor ExternalAudioService {
         guard let cidRegex = try? NSRegularExpression(pattern: cidPattern) else { return cachedSCClientId }
 
         for urlStr in scriptURLs {
-            guard let url = URL(string: urlStr),
-                  let (jsData, _) = try? await session.data(from: url),
+            guard let url = URL(string: urlStr) else { continue }
+            var jsReq = URLRequest(url: url)
+            jsReq.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+            guard let (jsData, _) = try? await session.data(for: jsReq),
                   let js = String(data: jsData, encoding: .utf8) else {
                 continue
             }
@@ -127,11 +133,12 @@ actor ExternalAudioService {
         let encoded = YMURLHelper.encodeQueryComponent(query)
 
         func runSearch(clientId: String) async -> (Int, Data?) {
-            guard let url = URL(string: "https://api-v2.soundcloud.com/search/tracks?q=\(encoded)&client_id=\(clientId)&limit=15") else {
+            guard let url = URL(string: "https://api-v2.soundcloud.com/search/tracks?q=\(encoded)&client_id=\(clientId)&limit=25") else {
                 return (0, nil)
             }
             var req = URLRequest(url: url)
             req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
             guard let (data, resp) = try? await session.data(for: req),
                   let http = resp as? HTTPURLResponse else {
                 return (0, nil)
@@ -153,7 +160,10 @@ actor ExternalAudioService {
             return []
         }
 
-        var tracks: [YMTrack] = []
+        let queryTokens = Self.tokenize(query)
+        let lowerQuery = query.lowercased()
+        var scored: [(score: Double, track: YMTrack)] = []
+
         for item in collection {
             guard let rawId = item["id"]?.stringValue, !rawId.isEmpty,
                   let title = item["title"]?.strictString, !title.isEmpty else {
@@ -168,10 +178,14 @@ actor ExternalAudioService {
             }
             guard !transcodings.isEmpty else { continue }
 
-            // Skip preview-only (30s) Snipped Go+ tracks when full duration is much longer
+            // Filter out 30s Go+ previews and tiny sound clips
             let durationMs = item["duration"]?.intValue ?? 0
             let fullDurationMs = item["full_duration"]?.intValue ?? durationMs
             if fullDurationMs > 60_000 && durationMs > 0 && durationMs <= 32_000 {
+                continue
+            }
+            let effectiveDur = durationMs > 0 ? durationMs : fullDurationMs
+            if effectiveDur < 35_000 || effectiveDur > 12 * 60 * 1000 {
                 continue
             }
 
@@ -183,7 +197,16 @@ actor ExternalAudioService {
             let artSmall = rawArt?.replacingOccurrences(of: "-large", with: "-t300x300")
             let artLarge = rawArt?.replacingOccurrences(of: "-large", with: "-t500x500")
 
-            tracks.append(YMTrack(
+            let plays = Double(max(0, item["playback_count"]?.intValue ?? 0))
+            let likes = Double(max(0, item["likes_count"]?.intValue ?? 0))
+            let verified = item["user"]?["verified"]?.boolValue ?? false
+
+            var score = log10(plays + 1.0) * 6.0 + log10(likes + 1.0) * 4.0
+            if verified { score += 12.0 }
+            score += Self.textMatchScore(title: title, artist: artistName, queryTokens: queryTokens, lowerQuery: lowerQuery)
+            score -= Self.junkPenalty(title: title, lowerQuery: lowerQuery)
+
+            let track = YMTrack(
                 id: trackId,
                 title: title,
                 artists: [YMArtist(id: "", name: artistName, coverURL: nil)],
@@ -191,21 +214,25 @@ actor ExternalAudioService {
                 albumTitle: "SoundCloud",
                 coverURL: artSmall,
                 coverURLLarge: artLarge ?? artSmall,
-                durationMs: durationMs > 0 ? durationMs : fullDurationMs,
+                durationMs: effectiveDur,
                 available: true
-            ))
+            )
+            scored.append((score, track))
         }
-        return tracks
+
+        return scored
+            .sorted { $0.score > $1.score }
+            .prefix(15)
+            .map { $0.track }
     }
 
     private func resolveSoundCloudStream(trackId: String, numericId: String) async throws -> YMStreamInfo {
         guard var cid = await soundCloudClientId() else {
-            throw YMAPIError.network("SoundCloud недоступен (не получен client_id)")
+            throw YMAPIError.network("SoundCloud недоступен")
         }
 
         var transcodings = scTranscodingsByTrackId[trackId] ?? []
         if transcodings.isEmpty {
-            // Re-fetch track info by numeric ID if session was restored across launches
             if let fetched = await fetchSoundCloudTranscodings(numericId: numericId, clientId: cid) {
                 transcodings = fetched
                 scTranscodingsByTrackId[trackId] = fetched
@@ -216,17 +243,18 @@ actor ExternalAudioService {
             throw YMAPIError.emptyResult("Не найден аудиопоток SoundCloud для этого трека")
         }
 
-        // Prefer AAC HLS (160k native AVPlayer HLS), then progressive MP3, then MPEG HLS
-        let ordered = transcodings.sorted { a, b in
-            scoreSCTranscoding(a) > scoreSCTranscoding(b)
-        }
+        let ordered = transcodings.sorted { scoreSCTranscoding($0) > scoreSCTranscoding($1) }
 
         for candidate in ordered {
             let sep = candidate.url.contains("?") ? "&" : "?"
             guard let resolveURL = URL(string: "\(candidate.url)\(sep)client_id=\(cid)") else { continue }
-            var (data, resp) = (Data(), URLResponse())
+            var req = URLRequest(url: resolveURL)
+            req.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+
+            var data = Data()
+            var resp = URLResponse()
             do {
-                (data, resp) = try await session.data(from: resolveURL)
+                (data, resp) = try await session.data(for: req)
             } catch {
                 continue
             }
@@ -234,7 +262,9 @@ actor ExternalAudioService {
                let fresh = await soundCloudClientId(forceRefresh: true),
                let retryURL = URL(string: "\(candidate.url)\(sep)client_id=\(fresh)") {
                 cid = fresh
-                if let pair = try? await session.data(from: retryURL) {
+                var retryReq = URLRequest(url: retryURL)
+                retryReq.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+                if let pair = try? await session.data(for: retryReq) {
                     data = pair.0
                     resp = pair.1
                 }
@@ -262,8 +292,10 @@ actor ExternalAudioService {
     }
 
     private func fetchSoundCloudTranscodings(numericId: String, clientId: String) async -> [SCTranscoding]? {
-        guard let url = URL(string: "https://api-v2.soundcloud.com/tracks/\(numericId)?client_id=\(clientId)"),
-              let (data, resp) = try? await session.data(from: url),
+        guard let url = URL(string: "https://api-v2.soundcloud.com/tracks/\(numericId)?client_id=\(clientId)") else { return nil }
+        var req = URLRequest(url: url)
+        req.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let item = try? JSONDecoder().decode(JSONValue.self, from: data) else {
             return nil
@@ -286,9 +318,17 @@ actor ExternalAudioService {
         return 10
     }
 
-    // MARK: - YouTube InnerTube (WEB search + IOS player M4A)
+    // MARK: - YouTube Music + Smart Music-Filtered YouTube Search
 
     private func searchYouTube(query: String) async -> [YMTrack] {
+        // 1. Try official YouTube Music Songs search first (works when on VPN / non-RU IP)
+        let ytmSongs = await searchYouTubeMusicSongs(query: query)
+        if !ytmSongs.isEmpty {
+            return ytmSongs
+        }
+
+        // 2. Smart music-biased YouTube search (works directly without VPN; filters out cooking/vlogs)
+        let musicQuery = Self.buildMusicQuery(from: query)
         guard let url = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false") else { return [] }
         let payload: [String: Any] = [
             "context": [
@@ -299,14 +339,14 @@ actor ExternalAudioService {
                     "gl": "RU"
                 ]
             ],
-            "query": query
+            "query": musicQuery
         ]
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return [] }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.httpBody = body
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
 
         guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
@@ -314,13 +354,61 @@ actor ExternalAudioService {
             return []
         }
 
-        var results: [YMTrack] = []
+        var rawCandidates: [(score: Double, track: YMTrack)] = []
         var seen: Set<String> = []
-        Self.collectYouTubeVideos(from: root, into: &results, seen: &seen, limit: 15)
-        return results
+        let queryTokens = Self.tokenize(query)
+        let lowerQuery = query.lowercased()
+        Self.collectYouTubeVideos(
+            from: root,
+            queryTokens: queryTokens,
+            lowerQuery: lowerQuery,
+            into: &rawCandidates,
+            seen: &seen,
+            limit: 24
+        )
+
+        return rawCandidates
+            .sorted { $0.score > $1.score }
+            .prefix(15)
+            .map { $0.track }
     }
 
-    private static func collectYouTubeVideos(
+    private func searchYouTubeMusicSongs(query: String) async -> [YMTrack] {
+        guard let url = URL(string: "https://music.youtube.com/youtubei/v1/search?prettyPrint=false") else { return [] }
+        let payload: [String: Any] = [
+            "context": [
+                "client": [
+                    "clientName": "WEB_REMIX",
+                    "clientVersion": "1.20250101.01.00",
+                    "hl": "ru",
+                    "gl": "US"
+                ]
+            ],
+            "query": query,
+            "params": "EgWKAQIIAWoMEAMQBBAJEAoQBRAV"
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return [] }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = body
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("https://music.youtube.com", forHTTPHeaderField: "Origin")
+        req.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              data.count > 4000,
+              let root = try? JSONDecoder().decode(JSONValue.self, from: data) else {
+            return []
+        }
+
+        var tracks: [YMTrack] = []
+        var seen: Set<String> = []
+        Self.collectYTMSongs(from: root, into: &tracks, seen: &seen, limit: 15)
+        return tracks
+    }
+
+    private static func collectYTMSongs(
         from node: JSONValue,
         into out: inout [YMTrack],
         seen: inout Set<String>,
@@ -329,19 +417,19 @@ actor ExternalAudioService {
         guard out.count < limit else { return }
         switch node {
         case .object(let dict):
-            if let video = dict["videoRenderer"] {
-                if let parsed = parseYouTubeVideoRenderer(video), seen.insert(parsed.id).inserted {
+            if let item = dict["musicResponsiveListItemRenderer"] {
+                if let parsed = parseYTMItem(item), seen.insert(parsed.id).inserted {
                     out.append(parsed)
                 }
                 return
             }
             for value in dict.values {
-                collectYouTubeVideos(from: value, into: &out, seen: &seen, limit: limit)
+                collectYTMSongs(from: value, into: &out, seen: &seen, limit: limit)
                 if out.count >= limit { return }
             }
         case .array(let arr):
             for value in arr {
-                collectYouTubeVideos(from: value, into: &out, seen: &seen, limit: limit)
+                collectYTMSongs(from: value, into: &out, seen: &seen, limit: limit)
                 if out.count >= limit { return }
             }
         default:
@@ -349,31 +437,158 @@ actor ExternalAudioService {
         }
     }
 
-    private static func parseYouTubeVideoRenderer(_ node: JSONValue) -> YMTrack? {
-        guard let videoId = node["videoId"]?.strictString, !videoId.isEmpty else { return nil }
-        let title = node["title"]?["runs"]?.arrayValue?.compactMap { $0["text"]?.strictString }.joined()
-            ?? node["title"]?["simpleText"]?.strictString
-            ?? ""
+    private static func parseYTMItem(_ item: JSONValue) -> YMTrack? {
+        guard let videoId = item["playlistItemData"]?["videoId"]?.strictString, !videoId.isEmpty else {
+            return nil
+        }
+        let cols = item["flexColumns"]?.arrayValue ?? []
+        guard !cols.isEmpty else { return nil }
+        let title = cols[0]["musicResponsiveListItemFlexColumnRenderer"]?["text"]?["runs"]?.arrayValue?
+            .compactMap { $0["text"]?.strictString }.joined() ?? ""
         guard !title.isEmpty else { return nil }
 
-        let channel = node["ownerText"]?["runs"]?.arrayValue?.first?["text"]?.strictString
-            ?? node["shortBylineText"]?["runs"]?.arrayValue?.first?["text"]?.strictString
-            ?? "YouTube"
-
-        let lengthStr = node["lengthText"]?["simpleText"]?.strictString ?? ""
-        let durationMs = parseDurationStringToMs(lengthStr)
-        // Skip livestreams (no duration) and >20 min non-music videos
-        guard let durationMs, durationMs > 15_000, durationMs <= 20 * 60 * 1000 else {
-            return nil
+        var artist = "YouTube Music"
+        var durationMs: Int64? = nil
+        if cols.count > 1 {
+            let runs = cols[1]["musicResponsiveListItemFlexColumnRenderer"]?["text"]?["runs"]?.arrayValue ?? []
+            let texts = runs.compactMap { $0["text"]?.strictString }.filter { $0 != " • " && $0 != " · " }
+            if let firstText = texts.first, !firstText.isEmpty {
+                artist = firstText
+            }
+            for t in texts.reversed() {
+                if let ms = parseDurationStringToMs(t) {
+                    durationMs = ms
+                    break
+                }
+            }
         }
 
         let thumbSmall = "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg"
         let thumbLarge = "https://i.ytimg.com/vi/\(videoId)/maxresdefault.jpg"
-
         return YMTrack(
             id: "yt:\(videoId)",
             title: title,
-            artists: [YMArtist(id: "", name: channel, coverURL: nil)],
+            artists: [YMArtist(id: "", name: artist, coverURL: nil)],
+            albumId: nil,
+            albumTitle: "YouTube Music",
+            coverURL: thumbSmall,
+            coverURLLarge: thumbLarge,
+            durationMs: durationMs,
+            available: true
+        )
+    }
+
+    private static func buildMusicQuery(from raw: String) -> String {
+        let lower = raw.lowercased()
+        let musicHints = ["трек", "песня", "музыка", "audio", "song", "music", "official", "remix", "минус", "альбом", "album"]
+        if musicHints.contains(where: { lower.contains($0) }) {
+            return raw
+        }
+        let hasCyrillic = raw.unicodeScalars.contains { (0x0400...0x04FF).contains($0.value) }
+        return hasCyrillic ? "\(raw) трек" : "\(raw) official audio"
+    }
+
+    private static func collectYouTubeVideos(
+        from node: JSONValue,
+        queryTokens: [String],
+        lowerQuery: String,
+        into out: inout [(score: Double, track: YMTrack)],
+        seen: inout Set<String>,
+        limit: Int
+    ) {
+        guard out.count < limit else { return }
+        switch node {
+        case .object(let dict):
+            if let video = dict["videoRenderer"] {
+                if let parsed = parseYouTubeVideoRenderer(video, queryTokens: queryTokens, lowerQuery: lowerQuery),
+                   seen.insert(parsed.track.id).inserted {
+                    out.append(parsed)
+                }
+                return
+            }
+            for value in dict.values {
+                collectYouTubeVideos(from: value, queryTokens: queryTokens, lowerQuery: lowerQuery, into: &out, seen: &seen, limit: limit)
+                if out.count >= limit { return }
+            }
+        case .array(let arr):
+            for value in arr {
+                collectYouTubeVideos(from: value, queryTokens: queryTokens, lowerQuery: lowerQuery, into: &out, seen: &seen, limit: limit)
+                if out.count >= limit { return }
+            }
+        default:
+            break
+        }
+    }
+
+    private static func parseYouTubeVideoRenderer(
+        _ node: JSONValue,
+        queryTokens: [String],
+        lowerQuery: String
+    ) -> (score: Double, track: YMTrack)? {
+        guard let videoId = node["videoId"]?.strictString, !videoId.isEmpty else { return nil }
+        let rawTitle = node["title"]?["runs"]?.arrayValue?.compactMap { $0["text"]?.strictString }.joined()
+            ?? node["title"]?["simpleText"]?.strictString
+            ?? ""
+        guard !rawTitle.isEmpty else { return nil }
+
+        let rawChannel = node["ownerText"]?["runs"]?.arrayValue?.first?["text"]?.strictString
+            ?? node["shortBylineText"]?["runs"]?.arrayValue?.first?["text"]?.strictString
+            ?? "YouTube"
+
+        let lengthStr = node["lengthText"]?["simpleText"]?.strictString ?? ""
+        guard let durationMs = parseDurationStringToMs(lengthStr) else { return nil }
+        // Hard filter: skip shorts (<45s) and long non-music vlogs (>9 min) unless query explicitly asks for album/mix
+        let allowLong = lowerQuery.contains("альбом") || lowerQuery.contains("mix") || lowerQuery.contains("сет")
+        guard durationMs >= 45_000, durationMs <= (allowLong ? 45 * 60 * 1000 : 9 * 60 * 1000) else {
+            return nil
+        }
+
+        // Clean split of "Artist - Song Title" when present
+        var artistName = rawChannel.replacingOccurrences(of: " - Topic", with: "")
+        var trackTitle = rawTitle
+        for sep in [" - ", " — ", " – "] {
+            if let range = rawTitle.range(of: sep) {
+                let left = String(rawTitle[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+                let right = String(rawTitle[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                if !left.isEmpty && !right.isEmpty && left.count <= 40 {
+                    artistName = left
+                    trackTitle = right
+                    break
+                }
+            }
+        }
+
+        var score: Double = 0
+        // Official Artist Channel / Topic / VEVO / music keywords boost
+        let lowerTitle = rawTitle.lowercased()
+        let lowerChannel = rawChannel.lowercased()
+        if lowerChannel.contains("- topic") || lowerChannel.contains("vevo") { score += 28 }
+        if node["ownerBadges"]?.arrayValue?.contains(where: {
+            ($0["metadataBadgeRenderer"]?["style"]?.strictString ?? "").contains("OFFICIAL_ARTIST")
+        }) == true {
+            score += 32
+        }
+        if rawTitle.contains(" - ") || rawTitle.contains(" — ") { score += 14 }
+        if lowerTitle.contains("official audio") || lowerTitle.contains("official music video") || lowerTitle.contains("prod.") {
+            score += 12
+        }
+        // Sweet spot song length (1:15 .. 6:00)
+        if durationMs >= 75_000 && durationMs <= 360_000 {
+            score += 14
+        } else if durationMs > 420_000 {
+            score -= 18
+        }
+
+        score += textMatchScore(title: rawTitle, artist: rawChannel, queryTokens: queryTokens, lowerQuery: lowerQuery)
+        score -= junkPenalty(title: rawTitle, lowerQuery: lowerQuery)
+
+        let thumbSmall = "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg"
+        let thumbLarge = "https://i.ytimg.com/vi/\(videoId)/maxresdefault.jpg"
+
+        let track = YMTrack(
+            id: "yt:\(videoId)",
+            title: trackTitle,
+            artists: [YMArtist(id: "", name: artistName, coverURL: nil)],
             albumId: nil,
             albumTitle: "YouTube",
             coverURL: thumbSmall,
@@ -381,6 +596,44 @@ actor ExternalAudioService {
             durationMs: durationMs,
             available: true
         )
+        return (score, track)
+    }
+
+    // MARK: - Ranking Helpers
+
+    private static func tokenize(_ text: String) -> [String] {
+        text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { $0.count >= 2 }
+    }
+
+    private static func textMatchScore(title: String, artist: String, queryTokens: [String], lowerQuery: String) -> Double {
+        let combined = "\(title) \(artist)".lowercased()
+        let lowerTitle = title.lowercased()
+        var score: Double = 0
+        if lowerTitle == lowerQuery { score += 40 }
+        else if lowerTitle.contains(lowerQuery) { score += 22 }
+        for tok in queryTokens {
+            if lowerTitle.contains(tok) { score += 10 }
+            else if combined.contains(tok) { score += 6 }
+        }
+        return score
+    }
+
+    private static func junkPenalty(title: String, lowerQuery: String) -> Double {
+        let lower = title.lowercased()
+        let junkWords = [
+            "минус", "караоке", "karaoke", "реакция", "обзор", "рецепт",
+            "приготовить", "как сделать", "как приготовить", "1 hour", "10 hours",
+            "type beat", "slowed", "sped up", "8d audio", "nightcore", "cover", "кавер"
+        ]
+        var penalty: Double = 0
+        for w in junkWords {
+            if lower.contains(w) && !lowerQuery.contains(w) {
+                penalty += 25
+            }
+        }
+        return penalty
     }
 
     private static func parseDurationStringToMs(_ text: String) -> Int64? {

@@ -93,7 +93,9 @@ private struct MainTabScaffold: View {
                     .background(Theme.background)
             }
 
-            CustomTabBar(selectedTab: $appState.selectedTab)
+            CustomTabBar(selectedTab: $appState.selectedTab) { tab in
+                appState.resetTab(tab)
+            }
         }
         .background(Theme.background.ignoresSafeArea())
     }
@@ -101,6 +103,7 @@ private struct MainTabScaffold: View {
 
 private struct CustomTabBar: View {
     @Binding var selectedTab: MainTab
+    let onReselect: (MainTab) -> Void
 
     var body: some View {
         HStack(spacing: 0) {
@@ -125,7 +128,11 @@ private struct CustomTabBar: View {
     private func tabItem(_ tab: MainTab, title: String, activeIcon: String, inactiveIcon: String) -> some View {
         let isSelected = selectedTab == tab
         return Button {
-            selectedTab = tab
+            if selectedTab == tab {
+                onReselect(tab)
+            } else {
+                selectedTab = tab
+            }
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: isSelected ? activeIcon : inactiveIcon)

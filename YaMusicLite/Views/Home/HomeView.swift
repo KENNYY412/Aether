@@ -15,23 +15,37 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 26) {
-                    topHeader
+            ScrollViewReader { scrollProxy in
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 26) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id("homeTop")
 
-                    ForEach(settings.homeWidgets.filter(\.isEnabled)) { widget in
-                        widgetView(for: widget.kind)
+                        topHeader
+
+                        ForEach(settings.homeWidgets.filter(\.isEnabled)) { widget in
+                            widgetView(for: widget.kind)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .padding(.bottom, 28)
+                }
+                .background(Theme.background.ignoresSafeArea())
+                .toolbar(.hidden, for: .navigationBar)
+                .refreshable {
+                    await appState.refreshHome()
+                    await appState.refreshLibrary()
+                }
+                .onChange(of: appState.tabResetCounts[.home]) { _ in
+                    if !path.isEmpty {
+                        path = NavigationPath()
+                    }
+                    withAnimation(.easeOut(duration: 0.24)) {
+                        scrollProxy.scrollTo("homeTop", anchor: .top)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 6)
-                .padding(.bottom, 28)
-            }
-            .background(Theme.background.ignoresSafeArea())
-            .toolbar(.hidden, for: .navigationBar)
-            .refreshable {
-                await appState.refreshHome()
-                await appState.refreshLibrary()
             }
             .navigationDestination(for: AppRoute.self) { route in
                 switch route {

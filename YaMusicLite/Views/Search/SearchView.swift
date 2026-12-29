@@ -70,9 +70,14 @@ struct SearchView: View {
                     }
                 }
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        if isSearching {
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            Color.clear
+                                .frame(height: 0)
+                                .id("searchTop")
+
+                            if isSearching {
                             HStack(spacing: 10) {
                                 ProgressView().tint(settings.accentColor)
                                 Text(mode == .yandex ? "Ищем в Яндекс Музыке..." : "Ищем на SoundCloud и YouTube...")
@@ -140,8 +145,17 @@ struct SearchView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 24)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .onChange(of: appState.tabResetCounts[.search]) { _ in
+                        if !path.isEmpty {
+                            path = NavigationPath()
+                        }
+                        withAnimation(.easeOut(duration: 0.24)) {
+                            scrollProxy.scrollTo("searchTop", anchor: .top)
+                        }
+                    }
                 }
-                .scrollDismissesKeyboard(.interactively)
             }
             .background(Theme.background.ignoresSafeArea())
             .navigationTitle("Поиск")

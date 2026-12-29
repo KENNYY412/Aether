@@ -31,6 +31,16 @@ final class AppState: ObservableObject {
     @Published var selectedTab: MainTab = .home
     @Published var showFullPlayer: Bool = false
     @Published var pendingRoute: AppRoute?
+    @Published var tabResetCounts: [MainTab: Int] = [
+        .home: 0,
+        .search: 0,
+        .library: 0,
+        .settings: 0
+    ]
+
+    func resetTab(_ tab: MainTab) {
+        tabResetCounts[tab, default: 0] += 1
+    }
 
     // Library state
     @Published var likedTrackIDs: Set<String> = []
@@ -79,6 +89,12 @@ final class AppState: ObservableObject {
 
         self.player.onDislikeAITrack = { [weak self] track in
             await self?.dislikeTrack(track, skipIfCurrent: false)
+        }
+        self.player.onToggleLikeCurrentTrack = { [weak self] track in
+            await self?.toggleLike(track)
+        }
+        self.player.isTrackLikedProvider = { [weak self] track in
+            self?.isLiked(track) ?? false
         }
 
         // Forward player error messages to toast
@@ -249,6 +265,7 @@ final class AppState: ObservableObject {
             likedArtists = arts
             likedArtistIDs = Set(arts.map { $0.id })
         }
+        player.refreshRemoteLikeState()
     }
 
     // MARK: - Playlist CRUD
@@ -468,6 +485,7 @@ final class AppState: ObservableObject {
 
         let feedback = UIImpactFeedbackGenerator(style: .light)
         feedback.impactOccurred()
+        player.refreshRemoteLikeState()
 
         do {
             try await api.setLike(uid: uid, trackId: idKey, dislike: false, remove: currentlyLiked)
@@ -485,6 +503,7 @@ final class AppState: ObservableObject {
                 dislikedTrackIDs.insert(idKey)
             }
             likedTracks = previousLikedTracks
+            player.refreshRemoteLikeState()
             showToast("Не удалось обновить лайк")
         }
     }

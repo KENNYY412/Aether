@@ -16,9 +16,14 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    // Liked Tracks Card (sibling Play button so hit-testing never conflicts)
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id("libraryTop")
+
+                        // Liked Tracks Card (sibling Play button so hit-testing never conflicts)
                     HStack(spacing: 14) {
                         Button {
                             path.append(AppRoute.likedTracks)
@@ -172,8 +177,17 @@ struct LibraryView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
                 .padding(.bottom, 24)
+                }
+                .background(Theme.background.ignoresSafeArea())
+                .onChange(of: appState.tabResetCounts[.library]) { _ in
+                    if !path.isEmpty {
+                        path = NavigationPath()
+                    }
+                    withAnimation(.easeOut(duration: 0.24)) {
+                        scrollProxy.scrollTo("libraryTop", anchor: .top)
+                    }
+                }
             }
-            .background(Theme.background.ignoresSafeArea())
             .navigationTitle("Медиатека")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
