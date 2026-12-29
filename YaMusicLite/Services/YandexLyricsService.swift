@@ -63,7 +63,9 @@ actor YandexLyricsService {
             guard !song.lyricsLines.isEmpty else {
                 throw YMAPIError.emptyResult("Не удалось извлечь текст со страницы Genius.")
             }
-            let lines = song.lyricsLines.map { YMLyricLine(timeMs: 0, text: $0) }
+            let lines = song.lyricsLines.enumerated().map { idx, text in
+                YMLyricsLine(id: idx, timeMs: 0, text: text)
+            }
             let lyrics = YMLyrics(
                 trackId: track.id,
                 synced: false,
@@ -117,7 +119,9 @@ actor YandexLyricsService {
         if let geniusToken, !geniusToken.isEmpty,
            let song = try? await GeniusAPIService.shared.fetchSongForTrack(track, token: geniusToken),
            !song.lyricsLines.isEmpty {
-            let lines = song.lyricsLines.map { YMLyricLine(timeMs: 0, text: $0) }
+            let lines = song.lyricsLines.enumerated().map { idx, text in
+                YMLyricsLine(id: idx, timeMs: 0, text: text)
+            }
             return YMLyrics(
                 trackId: track.id,
                 synced: false,

@@ -22,11 +22,12 @@ actor ImageCache {
     private var writesSinceTrim: Int = 0
 
     private init() {
-        let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory
+        let fm = FileManager.default
+        let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? fm.temporaryDirectory
         let dir = caches.appendingPathComponent("ImageCache", isDirectory: true)
         self.diskDirectory = dir
-        try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 
     nonisolated func memoryImage(for urlString: String?) -> UIImage? {
