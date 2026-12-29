@@ -26,24 +26,7 @@ struct RootView: View {
                 AuthView()
             }
 
-            if let toast = appState.toastMessage {
-                Text(toast)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Theme.foreground)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(Theme.elevated)
-                    .overlay(
-                        Capsule()
-                            .stroke(Theme.line, lineWidth: 1)
-                    )
-                    .clipShape(Capsule())
-                    .shadow(color: .black.opacity(0.55), radius: 12, y: 4)
-                    .padding(.top, 12)
-                    .padding(.horizontal, 20)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .zIndex(100)
-            }
+            ToastOverlayView(message: appState.toastMessage)
         }
         .animation(.easeInOut(duration: 0.22), value: appState.toastMessage)
         .tint(settings.accentColor)
@@ -114,6 +97,7 @@ private struct MainTabScaffold: View {
                 appState.resetTab(tab)
             }
         }
+        .animation(.easeInOut(duration: 0.22), value: appState.batchDownloadProgress)
         .background(Theme.background.ignoresSafeArea())
     }
 }
@@ -227,5 +211,31 @@ private struct BatchDownloadBanner: View {
                 .stroke(Theme.line, lineWidth: 0.9)
         )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+struct ToastOverlayView: View {
+    let message: String?
+
+    var body: some View {
+        if let toast = message {
+            Text(toast)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Theme.foreground)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Theme.elevated)
+                .overlay(
+                    Capsule()
+                        .stroke(Theme.line, lineWidth: 1)
+                )
+                .clipShape(Capsule())
+                .shadow(color: .black.opacity(0.55), radius: 12, y: 4)
+                .padding(.top, 12)
+                .padding(.horizontal, 20)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .allowsHitTesting(false)
+                .zIndex(100)
+        }
     }
 }

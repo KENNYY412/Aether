@@ -34,35 +34,47 @@ actor AudioDiskCache {
 
     // MARK: - Permanent Offline Downloads (never evicted by LRU cache)
 
-    func downloadedFileURL(trackId: String) -> (url: URL, codec: String)? {
-        let prefix = "dl_\(canonicalTrackKey(trackId))"
-        for ext in Self.knownExtensions {
-            let candidate = downloadsDirectory.appendingPathComponent("\(prefix).\(ext)")
-            if fileManager.fileExists(atPath: candidate.path) {
-                let size = (try? candidate.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                if size > 4096 {
-                    let codec = (ext == "m4a") ? "aac" : ext
-                    return (candidate, codec)
-                } else {
-                    try? fileManager.removeItem(at: candidate)
+    func downloadedFileURL(trackId: String) -> (url: URL, codec: String, isCensorReplaced: Bool)? {
+        let key = canonicalTrackKey(trackId)
+        let variants: [(prefix: String, isCensor: Bool)] = [
+            ("dl_censor_\(key)", true),
+            ("dl_\(key)", false)
+        ]
+        for variant in variants {
+            for ext in Self.knownExtensions {
+                let candidate = downloadsDirectory.appendingPathComponent("\(variant.prefix).\(ext)")
+                if fileManager.fileExists(atPath: candidate.path) {
+                    let size = (try? candidate.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                    if size > 4096 {
+                        let codec = (ext == "m4a") ? "aac" : ext
+                        return (candidate, codec, variant.isCensor)
+                    } else {
+                        try? fileManager.removeItem(at: candidate)
+                    }
                 }
             }
         }
         return nil
     }
 
-    func copyToPermanentStorage(from localURL: URL, trackId: String, codec: String) -> (url: URL, codec: String)? {
+    func copyToPermanentStorage(
+        from localURL: URL,
+        trackId: String,
+        codec: String,
+        isCensor: Bool = false
+    ) -> (url: URL, codec: String, isCensorReplaced: Bool)? {
         if let existing = downloadedFileURL(trackId: trackId) {
             return existing
         }
         let ext = localURL.pathExtension.isEmpty ? fileExtension(for: codec, url: localURL) : localURL.pathExtension.lowercased()
-        let target = downloadsDirectory.appendingPathComponent("dl_\(canonicalTrackKey(trackId)).\(ext)")
+        let prefix = isCensor ? "dl_censor_" : "dl_"
+        let target = downloadsDirectory.appendingPathComponent("\(prefix)\(canonicalTrackKey(trackId)).\(ext)")
         do {
             if fileManager.fileExists(atPath: target.path) {
                 try? fileManager.removeItem(at: target)
             }
             try fileManager.copyItem(at: localURL, to: target)
-            return (target, codec.isEmpty ? ext : codec)
+            return (target, codec.isEmpty ? ext : codec, isCensor)
         } catch {
             return nil
         }
@@ -72,8 +84,9 @@ actor AudioDiskCache {
         from remoteURL: URL,
         trackId: String,
         codec: String,
-        headers: [String: String] = [:]
-    ) async throws -> (url: URL, codec: String) {
+        headers: [String: String] = [:],
+        isCensor: Bool = false
+    ) async throws -> (url: URL, codec: String, isCensorReplaced: Bool) {
         if let existing = downloadedFileURL(trackId: trackId) {
             return existing
         }
@@ -99,34 +112,49 @@ actor AudioDiskCache {
             throw YMAPIError.network("Скачанный файл поврежден или пуст")
         }
 
-        var resolvedExt = fileExtension(for: codec, url: remoteURL)
-        var resolvedCodec = codec
-        if codec.isEmpty || codec == "unknown" {
-            if let handle = try? FileHandle(forReadingFrom: tempURL) {
-                let headerData = (try? handle.read(upToCount: 32)) ?? Data()
-                try? handle.close()
-                if !headerData.isEmpty {
-                    let detected = CensorBypassService.detectAudioFormat(from: headerData)
-                    resolvedExt = detected.ext
-                    resolvedCodec = detected.codec
-                }
-            }
+        // Always inspect leading bytes to prevent saving HLS playlists (.m3u8) or HTML error pages as audio!
+        var headerData = Data()
+        if let handle = try? FileHandle(forReadingFrom: tempURL) {
+            headerData = (try? handle.read(upToCount: 64)) ?? Data()
+            try? handle.close()
+        }
+        if let headerText = String(data: headerData, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+           headerText.hasPrefix("#extm3u")
+            || headerText.hasPrefix("<!doc")
+            || headerText.hasPrefix("<html")
+            || headerText.hasPrefix("<?xml")
+            || headerText.hasPrefix("{\"error") {
+            try? fileManager.removeItem(at: tempURL)
+            throw YMAPIError.network("Этот трек отдаётся потоком и не поддерживается для офлайн-загрузки")
         }
 
-        let target = downloadsDirectory.appendingPathComponent("dl_\(canonicalTrackKey(trackId)).\(resolvedExt)")
+        var resolvedExt = fileExtension(for: codec, url: remoteURL)
+        var resolvedCodec = codec
+        if (codec.isEmpty || codec == "unknown"), !headerData.isEmpty {
+            let detected = CensorBypassService.detectAudioFormat(from: headerData)
+            resolvedExt = detected.ext
+            resolvedCodec = detected.codec
+        }
+
+        let prefix = isCensor ? "dl_censor_" : "dl_"
+        let target = downloadsDirectory.appendingPathComponent("\(prefix)\(canonicalTrackKey(trackId)).\(resolvedExt)")
         if fileManager.fileExists(atPath: target.path) {
             try? fileManager.removeItem(at: target)
         }
         try fileManager.moveItem(at: tempURL, to: target)
-        return (target, resolvedCodec.isEmpty ? resolvedExt : resolvedCodec)
+        return (target, resolvedCodec.isEmpty ? resolvedExt : resolvedCodec, isCensor)
     }
 
     func removeDownload(trackId: String) {
-        let prefix = "dl_\(canonicalTrackKey(trackId))"
-        for ext in Self.knownExtensions {
-            let candidate = downloadsDirectory.appendingPathComponent("\(prefix).\(ext)")
-            if fileManager.fileExists(atPath: candidate.path) {
-                try? fileManager.removeItem(at: candidate)
+        let key = canonicalTrackKey(trackId)
+        for prefix in ["dl_\(key)", "dl_censor_\(key)"] {
+            for ext in Self.knownExtensions {
+                let candidate = downloadsDirectory.appendingPathComponent("\(prefix).\(ext)")
+                if fileManager.fileExists(atPath: candidate.path) {
+                    try? fileManager.removeItem(at: candidate)
+                }
             }
         }
     }

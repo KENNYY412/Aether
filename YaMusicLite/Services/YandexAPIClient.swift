@@ -231,20 +231,52 @@ actor YandexAPIClient {
         )
     }
 
+    private static let isoFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
     func sendWaveFeedback(
         station: String = YandexAPIClient.defaultStation,
+        sessionId: String? = nil,
         type: String,
         trackId: String? = nil,
         batchId: String? = nil,
         totalPlayedSeconds: Double? = nil
     ) async {
+        let timestamp = Self.isoFormatter.string(from: Date())
+
+        // Prefer official Rotor Session Feedback API when a sessionId is active
+        if let sid = sessionId, !sid.isEmpty {
+            var event: [String: Any] = [
+                "type": type,
+                "timestamp": timestamp
+            ]
+            if let trackId, !trackId.isEmpty {
+                event["trackId"] = trackId
+            }
+            if let totalPlayedSeconds, totalPlayedSeconds.isFinite {
+                event["totalPlayedSeconds"] = totalPlayedSeconds
+            }
+            var body: [String: Any] = ["event": event]
+            if let batchId, !batchId.isEmpty {
+                body["batchId"] = batchId
+            }
+            if (try? await postJSON(path: "/rotor/session/\(sid)/feedback", body: body)) != nil {
+                return
+            }
+        }
+
+        // Legacy station feedback fallback
         var path = "/rotor/station/\(station)/feedback"
         if let batchId, !batchId.isEmpty {
             path += "?batch-id=\(YMURLHelper.encodeQueryComponent(batchId))"
         }
         var body: [String: Any] = [
             "type": type,
-            "from": "aether"
+            "from": "aether",
+            "timestamp": timestamp
         ]
         if let trackId, !trackId.isEmpty {
             body["trackId"] = trackId

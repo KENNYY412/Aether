@@ -58,7 +58,7 @@ struct StatsView: View {
                             VStack(spacing: 8) {
                                 ForEach(Array(topArtists.enumerated()), id: \.element.id) { idx, artist in
                                     Button {
-                                        if !artist.id.isEmpty && !artist.id.contains(" ") {
+                                        if !artist.id.isEmpty {
                                             path.append(AppRoute.artist(artist.id, artist.name))
                                         }
                                     } label: {

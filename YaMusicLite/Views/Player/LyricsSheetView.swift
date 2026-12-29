@@ -363,7 +363,8 @@ private struct SyncedLyricsScrollView: View {
     let accentColor: Color
     let onSeek: (Double) -> Void
 
-    @State private var userPausedAutoScrollUntil: Date = .distantPast
+    @State private var isAutoScrollPaused = false
+    @State private var resumeTask: Task<Void, Never>?
 
     private var activeLineIndex: Int? {
         guard lyrics.synced else { return nil }
@@ -379,8 +380,14 @@ private struct SyncedLyricsScrollView: View {
         return matched
     }
 
-    private var isAutoScrollPaused: Bool {
-        Date() < userPausedAutoScrollUntil
+    private func pauseAutoScrollTemporarily() {
+        isAutoScrollPaused = true
+        resumeTask?.cancel()
+        resumeTask = Task {
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard !Task.isCancelled else { return }
+            isAutoScrollPaused = false
+        }
     }
 
     var body: some View {
@@ -421,7 +428,8 @@ private struct SyncedLyricsScrollView: View {
                                 .contentShape(Rectangle())
                                 .onTapGesture {
                                     if lyrics.synced && line.timeMs > 0 {
-                                        userPausedAutoScrollUntil = .distantPast
+                                        resumeTask?.cancel()
+                                        isAutoScrollPaused = false
                                         onSeek(line.timeSeconds)
                                     }
                                 }
@@ -441,9 +449,19 @@ private struct SyncedLyricsScrollView: View {
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 10)
                         .onChanged { _ in
-                            userPausedAutoScrollUntil = Date().addingTimeInterval(6)
+                            pauseAutoScrollTemporarily()
                         }
                 )
+                .onAppear {
+                    if let active = activeLineIndex {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                            proxy.scrollTo(active, anchor: .center)
+                        }
+                    }
+                }
+                .onDisappear {
+                    resumeTask?.cancel()
+                }
                 .onChange(of: activeLineIndex) { newIndex in
                     guard let newIndex, !isAutoScrollPaused else { return }
                     withAnimation(.easeInOut(duration: 0.35)) {
@@ -453,7 +471,8 @@ private struct SyncedLyricsScrollView: View {
 
                 if lyrics.synced, isAutoScrollPaused, let active = activeLineIndex {
                     Button {
-                        userPausedAutoScrollUntil = .distantPast
+                        resumeTask?.cancel()
+                        isAutoScrollPaused = false
                         withAnimation(.easeInOut(duration: 0.3)) {
                             proxy.scrollTo(active, anchor: .center)
                         }

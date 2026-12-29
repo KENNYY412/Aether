@@ -12,6 +12,7 @@ struct TrackRowView: View {
     var onOpenArtist: ((YMArtist) -> Void)? = nil
     var onOpenAlbum: ((String, String?) -> Void)? = nil
     var onRemoveFromPlaylist: (() -> Void)? = nil
+    var onAddToPlaylist: ((YMTrack) -> Void)? = nil
 
     private var isCurrent: Bool {
         player.currentTrack?.id == track.id
@@ -208,7 +209,11 @@ struct TrackRowView: View {
 
         if !track.isExternal {
             Button {
-                appState.trackForPlaylistSheet = track
+                if let onAddToPlaylist {
+                    onAddToPlaylist(track)
+                } else {
+                    appState.trackForPlaylistSheet = track
+                }
             } label: {
                 Label("Добавить в плейлист", systemImage: "plus.rectangle.on.folder")
             }

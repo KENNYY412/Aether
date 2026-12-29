@@ -77,6 +77,7 @@ struct QueueSheetView: View {
                                     }
                                 }
                                 .id(idx)
+                                .deleteDisabled(isCurrent)
                                 .listRowBackground(isCurrent ? Theme.surface2 : Theme.surface)
                             }
                             .onDelete { offsets in
@@ -115,6 +116,10 @@ struct QueueSheetView: View {
             }
             .navigationTitle("Очередь")
             .navigationBarTitleDisplayMode(.inline)
+            .overlay(alignment: .top) {
+                ToastOverlayView(message: appState.toastMessage)
+                    .animation(.easeInOut(duration: 0.22), value: appState.toastMessage)
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть") { dismiss() }

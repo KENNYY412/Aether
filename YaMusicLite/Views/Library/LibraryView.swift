@@ -8,6 +8,7 @@ struct LibraryView: View {
     @State private var path = NavigationPath()
     @State private var filterText = ""
     @State private var offlineOnly = false
+    @State private var showDownloadAllConfirm = false
 
     private var filteredTracks: [YMTrack] {
         let base = offlineOnly
@@ -37,9 +38,15 @@ struct LibraryView: View {
                                     .foregroundStyle(Theme.foreground)
 
                                 let total = max(appState.likedTrackIDs.count, appState.likedTracks.count)
-                                Text("\(total) \(YMTimeFormat.plural(total, one: "трек", few: "трека", many: "треков"))")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(Theme.foregroundDim)
+                                if let bf = appState.likedBackfillProgress {
+                                    Text("Подгружаем: \(bf.loaded) из \(bf.total)...")
+                                        .font(.caption.weight(.medium).monospacedDigit())
+                                        .foregroundStyle(settings.accentColor)
+                                } else {
+                                    Text("\(total) \(YMTimeFormat.plural(total, one: "трек", few: "трека", many: "треков"))")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(Theme.foregroundDim)
+                                }
                             }
 
                             Spacer()
@@ -135,18 +142,22 @@ struct LibraryView: View {
                             .disabled(filteredTracks.isEmpty)
 
                             Button {
-                                appState.startBatchDownload(appState.likedTracks, label: "Мне нравится")
+                                if appState.batchDownloadProgress != nil {
+                                    appState.cancelBatchDownload()
+                                } else {
+                                    showDownloadAllConfirm = true
+                                }
                             } label: {
-                                Image(systemName: appState.batchDownloadProgress != nil ? "arrow.down.circle.fill" : "arrow.down.circle")
+                                Image(systemName: appState.batchDownloadProgress != nil ? "stop.circle.fill" : "arrow.down.circle")
                                     .font(.system(size: 19, weight: .semibold))
-                                    .foregroundStyle(settings.accentColor)
+                                    .foregroundStyle(appState.batchDownloadProgress != nil ? Theme.danger : settings.accentColor)
                                     .frame(width: 46, height: 44)
                                     .background(Theme.surface2)
                                     .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
                             }
                             .buttonStyle(.plain)
-                            .disabled(appState.likedTracks.isEmpty)
-                            .accessibilityLabel("Скачать всё из Мне нравится")
+                            .disabled(appState.likedTracks.isEmpty && appState.batchDownloadProgress == nil)
+                            .accessibilityLabel(appState.batchDownloadProgress != nil ? "Остановить загрузку" : "Скачать всё из Мне нравится")
                         }
 
                         // Quick Filter inside Favorites + Offline toggle
@@ -209,23 +220,54 @@ struct LibraryView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 48)
                         } else if filteredTracks.isEmpty {
-                            VStack(spacing: 10) {
-                                Image(systemName: filterText.isEmpty ? "heart" : "magnifyingglass")
-                                    .font(.system(size: 36))
-                                    .foregroundStyle(Theme.foregroundFaint)
-                                Text(filterText.isEmpty ? "Пока нет любимых треков" : "Ничего не найдено")
-                                    .font(.headline)
-                                    .foregroundStyle(Theme.foreground)
-                                Text(filterText.isEmpty
-                                     ? "Ставь лайки трекам в поиске или в плеере - они сразу появятся здесь"
-                                     : "Попробуй другой запрос")
-                                    .font(.subheadline)
-                                    .foregroundStyle(Theme.foregroundDim)
-                                    .multilineTextAlignment(.center)
+                            if offlineOnly && filterText.isEmpty {
+                                VStack(spacing: 12) {
+                                    Image(systemName: "arrow.down.circle")
+                                        .font(.system(size: 36))
+                                        .foregroundStyle(Theme.foregroundFaint)
+                                    Text("Нет скачанных треков")
+                                        .font(.headline)
+                                        .foregroundStyle(Theme.foreground)
+                                    Text("В «Мне нравится» пока ничего не сохранено на iPhone. Нажми кнопку загрузки сверху или отключи фильтр.")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Theme.foregroundDim)
+                                        .multilineTextAlignment(.center)
+                                    Button {
+                                        offlineOnly = false
+                                    } label: {
+                                        Text("Показать все треки")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(settings.accentForegroundColor)
+                                            .padding(.horizontal, 16)
+                                            .padding(.vertical, 9)
+                                            .background(settings.accentColor)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.top, 4)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 44)
+                                .padding(.horizontal, 16)
+                            } else {
+                                VStack(spacing: 10) {
+                                    Image(systemName: filterText.isEmpty ? "heart" : "magnifyingglass")
+                                        .font(.system(size: 36))
+                                        .foregroundStyle(Theme.foregroundFaint)
+                                    Text(filterText.isEmpty ? "Пока нет любимых треков" : "Ничего не найдено")
+                                        .font(.headline)
+                                        .foregroundStyle(Theme.foreground)
+                                    Text(filterText.isEmpty
+                                         ? "Ставь лайки трекам в поиске или в плеере - они сразу появятся здесь"
+                                         : "Попробуй другой запрос")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Theme.foregroundDim)
+                                        .multilineTextAlignment(.center)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 44)
+                                .padding(.horizontal, 16)
                             }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 44)
-                            .padding(.horizontal, 16)
                         } else {
                             LazyVStack(spacing: 2) {
                                 ForEach(Array(filteredTracks.enumerated()), id: \.element.id) { idx, track in
@@ -292,6 +334,17 @@ struct LibraryView: View {
                 case .artistTracks(let id, let name):
                     ArtistTracksView(artistId: id, artistName: name, path: $path)
                 }
+            }
+            .alert("Скачать «Мне нравится» на iPhone?", isPresented: $showDownloadAllConfirm) {
+                Button("Отмена", role: .cancel) {}
+                Button("Скачать") {
+                    appState.startBatchDownload(appState.likedTracks, label: "Мне нравится")
+                }
+            } message: {
+                let pending = appState.likedTracks.filter { ($0.available || $0.isExternal) && !appState.isDownloaded($0) }.count
+                Text(pending > 0
+                     ? "Будет скачано \(pending) \(YMTimeFormat.plural(pending, one: "трек", few: "трека", many: "треков")). Можно остановить в любой момент."
+                     : "Все доступные треки из «Мне нравится» уже скачаны.")
             }
         }
     }
@@ -619,18 +672,31 @@ struct DownloadsView: View {
                 } else {
                     LazyVStack(spacing: 2) {
                         ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, track in
-                            TrackRowView(
-                                track: track,
-                                onTap: {
-                                    Task { await player.play(tracks: filtered, startIndex: idx) }
-                                },
-                                onOpenArtist: { artist in
-                                    path.append(AppRoute.artist(artist.id, artist.name))
-                                },
-                                onOpenAlbum: { albumId, title in
-                                    path.append(AppRoute.album(albumId, title))
+                            HStack(spacing: 4) {
+                                TrackRowView(
+                                    track: track,
+                                    onTap: {
+                                        Task { await player.play(tracks: filtered, startIndex: idx) }
+                                    },
+                                    onOpenArtist: { artist in
+                                        path.append(AppRoute.artist(artist.id, artist.name))
+                                    },
+                                    onOpenAlbum: { albumId, title in
+                                        path.append(AppRoute.album(albumId, title))
+                                    }
+                                )
+
+                                Button(role: .destructive) {
+                                    Task { await appState.toggleDownload(track) }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 16))
+                                        .foregroundStyle(Theme.foregroundFaint)
+                                        .frame(width: 28, height: 32)
                                 }
-                            )
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Удалить загрузку")
+                            }
                         }
                     }
                 }

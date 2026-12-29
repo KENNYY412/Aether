@@ -294,9 +294,10 @@ struct HomeView: View {
         let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
         return LazyVGrid(columns: cols, spacing: 10) {
-            // Liked tracks tile
+            // Liked tracks tile -> switches straight to Favorites-first Library tab
             Button {
-                path.append(AppRoute.likedTracks)
+                appState.selectedTab = .library
+                appState.resetTab(.library)
             } label: {
                 HStack(spacing: 10) {
                     ZStack {

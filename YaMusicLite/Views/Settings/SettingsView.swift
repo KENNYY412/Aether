@@ -12,13 +12,13 @@ struct SettingsView: View {
     @State private var downloadsBytes: UInt64 = 0
     @State private var showLogoutConfirm = false
     @State private var showClearDownloadsConfirm = false
+    @State private var showAutoDownloadExistingAlert = false
     @State private var showCustomizeHome = false
     @State private var isClearingCache = false
 
     var body: some View {
         NavigationStack {
-            ScrollViewReader { scrollProxy in
-                List {
+            List {
                     // Account Section
                     Section("Аккаунт") {
                         HStack(spacing: 14) {
@@ -185,10 +185,10 @@ struct SettingsView: View {
                     }
                     .tint(settings.accentColor)
                     .onChange(of: settings.autoDownloadLikedTracks) { enabled in
-                        if enabled && !appState.likedTracks.isEmpty {
-                            let missing = appState.likedTracks.filter { ($0.available || $0.isExternal) && !appState.isDownloaded($0) }
-                            if !missing.isEmpty {
-                                appState.startBatchDownload(missing, label: "Мне нравится")
+                        if enabled {
+                            let missingCount = appState.likedTracks.filter { ($0.available || $0.isExternal) && !appState.isDownloaded($0) }.count
+                            if missingCount > 0 {
+                                showAutoDownloadExistingAlert = true
                             }
                         }
                     }
@@ -351,6 +351,9 @@ struct SettingsView: View {
             .task {
                 await refreshCacheSizes()
             }
+            .overlay(alignment: .top) {
+                ToastOverlayView(message: appState.toastMessage)
+                    .animation(.easeInOut(duration: 0.22), value: appState.toastMessage)
             }
             .sheet(isPresented: $showCustomizeHome) {
                 HomeCustomizeSheet()
@@ -375,6 +378,16 @@ struct SettingsView: View {
                 }
             } message: {
                 Text("Все скачанные офлайн-треки будут удалены с iPhone.")
+            }
+            .alert("Скачать уже лайкнутые треки?", isPresented: $showAutoDownloadExistingAlert) {
+                Button("Только новые", role: .cancel) {}
+                Button("Скачать все") {
+                    let missing = appState.likedTracks.filter { ($0.available || $0.isExternal) && !appState.isDownloaded($0) }
+                    appState.startBatchDownload(missing, label: "Мне нравится")
+                }
+            } message: {
+                let missingCount = appState.likedTracks.filter { ($0.available || $0.isExternal) && !appState.isDownloaded($0) }.count
+                Text("Сейчас не скачано \(missingCount) \(YMTimeFormat.plural(missingCount, one: "трек", few: "трека", many: "треков")). Скачать их сейчас или сохранять только новые лайки?")
             }
         }
     }

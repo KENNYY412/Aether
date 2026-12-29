@@ -34,6 +34,7 @@ struct SearchView: View {
     @State private var isSearching = false
     @State private var errorMessage: String?
     @State private var searchTask: Task<Void, Never>?
+    @State private var lastDispatchedSearchKey: String = ""
     @State private var searchHistory: [String] = UserDefaults.standard.stringArray(forKey: "aether_search_history_v1") ?? []
 
     private var visibleExternalTracks: [YMTrack] {
@@ -47,9 +48,33 @@ struct SearchView: View {
     var body: some View {
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
+                HStack(alignment: .center) {
+                    Text("Поиск")
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundStyle(Theme.foreground)
+
+                    Spacer()
+
+                    Button {
+                        appState.showSettings = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(Theme.foregroundDim)
+                            .frame(width: 36, height: 36)
+                            .background(Theme.surface)
+                            .overlay(Circle().stroke(Theme.line, lineWidth: 0.8))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Настройки")
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+                .padding(.bottom, 10)
+
                 searchBar
                     .padding(.horizontal, 16)
-                    .padding(.top, 8)
                     .padding(.bottom, 8)
 
                 Picker("Источник поиска", selection: $mode) {
@@ -163,6 +188,9 @@ struct SearchView: View {
                     }
                     .onChange(of: appState.pendingExternalSearchQuery) { pending in
                         guard let pending, !pending.isEmpty else { return }
+                        if !path.isEmpty {
+                            path = NavigationPath()
+                        }
                         mode = .external
                         query = pending
                         appState.pendingExternalSearchQuery = nil
@@ -171,7 +199,7 @@ struct SearchView: View {
                 }
             }
             .background(Theme.background.ignoresSafeArea())
-            .navigationTitle("Поиск")
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: AppRoute.self) { route in
                 switch route {
                 case .likedTracks:
@@ -623,9 +651,10 @@ struct SearchView: View {
     }
 
     private func scheduleDebouncedSearch(for rawText: String, immediate: Bool = false) {
-        searchTask?.cancel()
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
+            searchTask?.cancel()
+            lastDispatchedSearchKey = ""
             isSearching = false
             result = .empty
             externalBundle = ExternalAudioService.SearchBundle(soundcloud: [], youtube: [])
@@ -635,6 +664,13 @@ struct SearchView: View {
         }
 
         let currentMode = mode
+        let key = "\(currentMode.rawValue)|\(trimmed)"
+        if !immediate && key == lastDispatchedSearchKey {
+            return
+        }
+
+        searchTask?.cancel()
+        lastDispatchedSearchKey = key
         searchTask = Task {
             if !immediate {
                 try? await Task.sleep(nanoseconds: 350_000_000)

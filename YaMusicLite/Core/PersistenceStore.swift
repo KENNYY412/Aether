@@ -60,6 +60,10 @@ enum PersistenceStore {
         baseDirectory.appendingPathComponent("downloaded_tracks.json")
     }
 
+    private static var waveHistoryURL: URL {
+        baseDirectory.appendingPathComponent("wave_history.json")
+    }
+
     static func saveSession(_ session: PersistedPlaybackSession) {
         let url = sessionURL
         ioQueue.async {
@@ -267,6 +271,33 @@ enum PersistenceStore {
 
     static func clearDownloadedTracks() {
         let url = downloadedTracksURL
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    // MARK: - Persistent My Wave History (prevents repeats across restarts)
+
+    static func saveWaveHistory(_ ids: [String]) {
+        let trimmed = Array(ids.suffix(500))
+        let url = waveHistoryURL
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(trimmed) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    static func loadWaveHistory() -> [String] {
+        guard let data = try? Data(contentsOf: waveHistoryURL),
+              let ids = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        return ids
+    }
+
+    static func clearWaveHistory() {
+        let url = waveHistoryURL
         ioQueue.async {
             try? FileManager.default.removeItem(at: url)
         }

@@ -45,6 +45,7 @@ actor ExternalAudioService {
     private var cachedSCClientId: String?
     private let scClientIdKey = "ym_sc_public_client_id"
     private var scTranscodingsByTrackId: [String: [SCTranscoding]] = [:]
+    private var streamCache: [String: (info: YMStreamInfo, expiresAt: Date)] = [:]
 
     private init() {
         let config = URLSessionConfiguration.default
@@ -68,18 +69,24 @@ actor ExternalAudioService {
     // MARK: - Stream Resolution
 
     func resolveStream(for track: YMTrack) async throws -> YMStreamInfo {
+        if let cached = streamCache[track.id], cached.expiresAt > Date() {
+            return cached.info
+        }
+        let resolved: YMStreamInfo
         if track.id.hasPrefix("sc:") {
             let rawId = String(track.id.dropFirst(3))
-            return try await resolveSoundCloudStream(trackId: track.id, numericId: rawId, preferProgressive: false)
-        }
-        if track.id.hasPrefix("yt:") {
+            resolved = try await resolveSoundCloudStream(trackId: track.id, numericId: rawId, preferProgressive: false)
+        } else if track.id.hasPrefix("yt:") {
             let videoId = String(track.id.dropFirst(3))
-            return try await resolveYouTubeStream(trackId: track.id, videoId: videoId)
+            resolved = try await resolveYouTubeStream(trackId: track.id, videoId: videoId, preferDirectAudio: false)
+        } else {
+            throw YMAPIError.invalidURL
         }
-        throw YMAPIError.invalidURL
+        streamCache[track.id] = (resolved, Date().addingTimeInterval(240))
+        return resolved
     }
 
-    /// Resolves a direct downloadable audio file URL (prefers progressive MP3 on SoundCloud instead of HLS .m3u8).
+    /// Resolves a direct downloadable audio file URL (prefers progressive MP3 on SoundCloud & direct M4A on YouTube, never HLS .m3u8).
     func resolveDownloadStream(for track: YMTrack) async throws -> YMStreamInfo {
         if track.id.hasPrefix("sc:") {
             let rawId = String(track.id.dropFirst(3))
@@ -91,7 +98,7 @@ actor ExternalAudioService {
         }
         if track.id.hasPrefix("yt:") {
             let videoId = String(track.id.dropFirst(3))
-            return try await resolveYouTubeStream(trackId: track.id, videoId: videoId)
+            return try await resolveYouTubeStream(trackId: track.id, videoId: videoId, preferDirectAudio: true)
         }
         throw YMAPIError.invalidURL
     }
@@ -490,7 +497,7 @@ actor ExternalAudioService {
             }
         }
 
-        let cleaned = normalizeExternalMetadata(rawTitle: title, rawArtist: artist)
+        let cleaned = normalizeExternalMetadata(rawTitle: title, rawArtist: artist, allowSeparatorSplit: false)
         let thumbSmall = "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg"
         let thumbLarge = "https://i.ytimg.com/vi/\(videoId)/maxresdefault.jpg"
         return YMTrack(
@@ -620,7 +627,11 @@ actor ExternalAudioService {
     // MARK: - Metadata Normalization (SoundCloud & YouTube)
 
     /// Separates "Artist - Track Title" duplicates and strips noisy video/audio tags.
-    nonisolated static func normalizeExternalMetadata(rawTitle: String, rawArtist: String) -> (title: String, artist: String) {
+    nonisolated static func normalizeExternalMetadata(
+        rawTitle: String,
+        rawArtist: String,
+        allowSeparatorSplit: Bool = true
+    ) -> (title: String, artist: String) {
         let fallbackArtist = rawArtist
             .replacingOccurrences(of: " - Topic", with: "", options: .caseInsensitive)
             .replacingOccurrences(of: " Official", with: "", options: .caseInsensitive)
@@ -644,31 +655,45 @@ actor ExternalAudioService {
         }
 
         // 2. Try splitting by standard spaced separators (" - ", " – ", " — ", " | ")
-        let spacedSeps = [" - ", " – ", " — ", " ― ", " | "]
-        for sep in spacedSeps {
-            if let range = workingTitle.range(of: sep) {
-                let left = String(workingTitle[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let right = String(workingTitle[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !left.isEmpty, !right.isEmpty else { continue }
+        if allowSeparatorSplit {
+            let versionHints = [
+                "remix", "ремикс", "prod.", "prod ", "live", "slowed", "sped up",
+                "instrumental", "минус", "edit", "demo", "acoustic", "cover", "кавер",
+                "version", "версия", "from ", "from\"", "ost", "soundtrack", "radio edit",
+                "extended", "remaster", "reverb"
+            ]
+            let spacedSeps = [" - ", " – ", " — ", " ― ", " | "]
+            for sep in spacedSeps {
+                if let range = workingTitle.range(of: sep) {
+                    let left = String(workingTitle[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let right = String(workingTitle[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !left.isEmpty, !right.isEmpty else { continue }
 
-                let normFallback = fallbackArtist.lowercased()
-                let normLeft = left.lowercased()
-                let normRight = right.lowercased()
+                    let normFallback = fallbackArtist.lowercased()
+                    let normLeft = left.lowercased()
+                    let normRight = right.lowercased()
 
-                // Reversed format "Track Title - Artist" when right side matches channel/uploader
-                if !normFallback.isEmpty && normRight == normFallback && normLeft != normFallback {
-                    return (title: left, artist: fallbackArtist)
-                }
-
-                // Standard format "Artist - Track Title"
-                if left.count <= 48 {
-                    let chosenArtist: String
-                    if !normFallback.isEmpty && normLeft == normFallback {
-                        chosenArtist = fallbackArtist
-                    } else {
-                        chosenArtist = left
+                    // Reversed format "Track Title - Artist" when right side matches channel/uploader
+                    if !normFallback.isEmpty && normRight == normFallback && normLeft != normFallback {
+                        return (title: left, artist: fallbackArtist)
                     }
-                    return (title: right, artist: chosenArtist)
+
+                    // Do NOT split if right side is a version suffix like "Track - Slowed" or "Song - From The Movie"
+                    let rightIsVersion = versionHints.contains(where: { normRight.contains($0) })
+                    if rightIsVersion && normLeft != normFallback {
+                        continue
+                    }
+
+                    // Standard format "Artist - Track Title"
+                    if left.count <= 48 {
+                        let chosenArtist: String
+                        if !normFallback.isEmpty && normLeft == normFallback {
+                            chosenArtist = fallbackArtist
+                        } else {
+                            chosenArtist = left
+                        }
+                        return (title: right, artist: chosenArtist)
+                    }
                 }
             }
         }
@@ -740,7 +765,11 @@ actor ExternalAudioService {
         return totalSec > 0 ? totalSec * 1000 : nil
     }
 
-    private func resolveYouTubeStream(trackId: String, videoId: String) async throws -> YMStreamInfo {
+    private func resolveYouTubeStream(
+        trackId: String,
+        videoId: String,
+        preferDirectAudio: Bool = false
+    ) async throws -> YMStreamInfo {
         guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
             throw YMAPIError.invalidURL
         }
@@ -777,7 +806,8 @@ actor ExternalAudioService {
             throw YMAPIError.network("YouTube не ответил")
         }
 
-        if let hlsStr = root["streamingData"]?["hlsManifestUrl"]?.strictString,
+        if !preferDirectAudio,
+           let hlsStr = root["streamingData"]?["hlsManifestUrl"]?.strictString,
            let hlsURL = URL(string: hlsStr) {
             return YMStreamInfo(
                 trackId: trackId,
@@ -795,6 +825,7 @@ actor ExternalAudioService {
             let mime = item["mimeType"]?.strictString ?? ""
             guard mime.contains("audio/mp4"),
                   let rawURL = item["url"]?.strictString,
+                  !rawURL.contains(".m3u8"),
                   let parsedURL = URL(string: rawURL) else {
                 continue
             }
@@ -813,6 +844,10 @@ actor ExternalAudioService {
                 source: "YouTube",
                 isCensorReplaced: false
             )
+        }
+
+        if preferDirectAudio {
+            throw YMAPIError.network("Этот трек YouTube доступен только в потоке и не поддерживается для офлайн-загрузки")
         }
 
         throw YMAPIError.emptyResult("Не удалось получить аудиопоток YouTube (возможно, нужен VPN)")

@@ -12,6 +12,7 @@ struct SimilarTracksSheetView: View {
     @State private var tracks: [YMTrack] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
+    @State private var trackForPlaylist: YMTrack?
 
     var body: some View {
         NavigationStack {
@@ -44,6 +45,9 @@ struct SimilarTracksSheetView: View {
                                             await player.play(tracks: tracks, startIndex: idx)
                                             dismiss()
                                         }
+                                    },
+                                    onAddToPlaylist: { chosen in
+                                        trackForPlaylist = chosen
                                     }
                                 )
                                 .environmentObject(appState.settings)
@@ -65,6 +69,11 @@ struct SimilarTracksSheetView: View {
         }
         .preferredColorScheme(.dark)
         .tint(appState.settings.accentColor)
+        .sheet(item: $trackForPlaylist) { chosen in
+            AddToPlaylistSheetView(track: chosen)
+                .environmentObject(appState)
+                .environmentObject(appState.settings)
+        }
         .task {
             isLoading = true
             do {
@@ -278,6 +287,10 @@ struct TrackInfoSheetView: View {
         .preferredColorScheme(.dark)
         .tint(appState.settings.accentColor)
         .task {
+            if track.isExternal {
+                isLoading = false
+                return
+            }
             isLoading = true
             info = try? await appState.api.trackInfo(trackId: track.baseId)
             isLoading = false

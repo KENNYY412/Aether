@@ -174,6 +174,10 @@ struct FullPlayerView: View {
                 FullScreenImageViewer(imageURLs: [cover], title: player.currentTrack?.title)
             }
         }
+        .overlay(alignment: .top) {
+            ToastOverlayView(message: appState.toastMessage)
+                .animation(.easeInOut(duration: 0.22), value: appState.toastMessage)
+        }
     }
 
     // MARK: - Main Player Page (100% viewport height, clean like Screenshot #3)
@@ -277,6 +281,18 @@ struct FullPlayerView: View {
                 }
 
                 Spacer(minLength: 8)
+
+                if player.isWave && !track.isExternal {
+                    Button {
+                        Task { await appState.dislikeTrack(track) }
+                    } label: {
+                        Image(systemName: appState.isDisliked(track) ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                            .font(.system(size: 18))
+                            .foregroundStyle(appState.isDisliked(track) ? Theme.danger : Color.white.opacity(0.6))
+                            .frame(width: 36, height: 36)
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 Button {
                     Task { await appState.toggleLike(track) }
@@ -384,19 +400,27 @@ struct FullPlayerView: View {
 
             Spacer(minLength: 10)
 
-            // Native AirPlay / Audio output picker + subtle scroll-up hint pill
+            // Native AirPlay / Audio output picker (entire pill is clickable!) + subtle scroll-up hint pill
             VStack(spacing: 10) {
-                HStack(spacing: 6) {
+                ZStack {
+                    HStack(spacing: 7) {
+                        Image(systemName: "airplayaudio")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.white.opacity(0.78))
+                        Text("Вывод звука")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.white.opacity(0.72))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(Color.white.opacity(0.08))
+                    .clipShape(Capsule())
+                    .allowsHitTesting(false)
+
                     AirPlayRoutePickerView(activeTintColor: UIColor(settings.accentColor))
-                        .frame(width: 30, height: 30)
-                    Text("Вывод звука")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(Color.white.opacity(0.55))
+                        .frame(width: 140, height: 32)
+                        .opacity(0.02)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .background(Color.white.opacity(0.07))
-                .clipShape(Capsule())
 
                 Capsule()
                     .fill(Color.white.opacity(0.24))

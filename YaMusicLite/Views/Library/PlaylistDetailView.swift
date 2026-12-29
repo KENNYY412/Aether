@@ -63,7 +63,7 @@ struct PlaylistDetailView: View {
 
                     HStack(spacing: 10) {
                         Button {
-                            Task { await player.play(tracks: tracks, startIndex: 0) }
+                            Task { await player.play(tracks: filteredTracks, startIndex: 0) }
                         } label: {
                             Label("Слушать", systemImage: "play.fill")
                                 .font(.subheadline.weight(.bold))
@@ -74,10 +74,10 @@ struct PlaylistDetailView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .disabled(tracks.isEmpty)
+                        .disabled(filteredTracks.isEmpty)
 
                         Button {
-                            Task { await player.playShuffled(tracks: tracks) }
+                            Task { await player.playShuffled(tracks: filteredTracks) }
                         } label: {
                             Label("Перемешать", systemImage: "shuffle")
                                 .font(.subheadline.weight(.semibold))
@@ -88,7 +88,7 @@ struct PlaylistDetailView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .disabled(tracks.isEmpty)
+                        .disabled(filteredTracks.isEmpty)
                     }
                 }
                 .padding(.top, 8)

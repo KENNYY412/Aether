@@ -81,8 +81,12 @@ final class AudioPlayerService: ObservableObject {
 
     private var waveSessionId: String?
     private var waveBatchId: String?
+    var currentWaveSessionId: String? { waveSessionId }
+    var currentWaveBatchId: String? { waveBatchId }
     private var isExtendingWave = false
-    private var sessionWaveSeenIDs: Set<String> = []
+    private var waveHistoryOrder: [String] = []
+    private var waveHistorySet: Set<String> = []
+    private var waveNeedsRefreshOnResume = false
 
     private var sleepTimerTask: Task<Void, Never>?
     private var preloadTask: Task<Void, Never>?
@@ -101,6 +105,9 @@ final class AudioPlayerService: ObservableObject {
         self.api = api
         self.settings = settings
         self.recentTracks = PersistenceStore.loadRecentTracks()
+        let savedWaveHistory = PersistenceStore.loadWaveHistory()
+        self.waveHistoryOrder = savedWaveHistory
+        self.waveHistorySet = Set(savedWaveHistory)
 
         avPlayer.automaticallyWaitsToMinimizeStalling = true
         configureAudioSession()
@@ -229,7 +236,7 @@ final class AudioPlayerService: ObservableObject {
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
         timeObserverToken = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
-                guard let self, !self.isSeeking else { return }
+                guard let self, !self.isSeeking, !self.isLoadingTrack else { return }
                 let secs = time.seconds
                 if secs.isFinite && secs >= 0 {
                     self.progress.currentTime = secs
@@ -289,7 +296,7 @@ final class AudioPlayerService: ObservableObject {
             queue: .main
         ) { [weak self] notification in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, !self.isCrossfading, !self.isLoadingTrack else { return }
                 guard let finishedItem = notification.object as? AVPlayerItem,
                       finishedItem === self.avPlayer.currentItem else { return }
                 if self.sleepTimerOption == .endOfTrack {
@@ -453,69 +460,135 @@ final class AudioPlayerService: ObservableObject {
         await loadCurrentTrack(autoplay: true, startAt: 0)
     }
 
+    private func waveTrackKey(_ track: YMTrack) -> String {
+        if let albumId = track.albumId, !albumId.isEmpty, !track.id.contains(":") {
+            return "\(track.baseId):\(albumId)"
+        }
+        return track.id
+    }
+
+    private func rememberWaveTracks(_ tracks: [YMTrack]) {
+        var changed = false
+        for t in tracks {
+            let key = t.baseId
+            if waveHistorySet.insert(key).inserted {
+                waveHistoryOrder.append(key)
+                changed = true
+            }
+        }
+        if waveHistoryOrder.count > 500 {
+            let overflow = waveHistoryOrder.count - 500
+            let dropped = waveHistoryOrder.prefix(overflow)
+            waveHistoryOrder.removeFirst(overflow)
+            for id in dropped {
+                waveHistorySet.remove(id)
+            }
+            changed = true
+        }
+        if changed {
+            PersistenceStore.saveWaveHistory(waveHistoryOrder)
+        }
+    }
+
+    func markWaveSettingsDirty() {
+        if isWave && !isPlaying {
+            waveNeedsRefreshOnResume = true
+        }
+    }
+
     func startWave(station: String = YandexAPIClient.defaultStation, name: String = "Моя волна") async {
         loadGeneration &+= 1
         let waveGen = loadGeneration
 
         errorMessage = nil
         isLoadingTrack = true
-        isWave = true
-        stationId = station
-        stationName = name
-        waveSessionId = nil
-        waveBatchId = nil
+        waveNeedsRefreshOnResume = false
 
         do {
-            var response = try await api.waveSession(station: station, sessionId: nil, queue: [])
-            guard waveGen == loadGeneration else { return }
-            guard !response.tracks.isEmpty else {
+            var sessionId: String? = nil
+            var batchId: String? = nil
+            var delivered: [String] = []
+            var fresh: [YMTrack] = []
+            var fallback: [YMTrack] = []
+            var recent = waveHistorySet
+            if let currentBaseId = currentTrack?.baseId {
+                recent.insert(currentBaseId)
+            }
+
+            // Up to 6 requests passing ALL delivered track IDs (mashiro + Rotor Session v2 formula)
+            // until we collect at least 8 genuinely fresh tracks never heard in recent 500-track history
+            for _ in 0..<6 {
+                if fresh.count >= 8 { break }
+                let response = try await api.waveSession(
+                    station: station,
+                    sessionId: sessionId,
+                    queue: delivered
+                )
+                guard waveGen == loadGeneration else { return }
+                if let sid = response.radioSessionId, !sid.isEmpty {
+                    sessionId = sid
+                }
+                if let bid = response.batchId, !bid.isEmpty {
+                    batchId = bid
+                }
+                if response.tracks.isEmpty { break }
+                if fallback.isEmpty {
+                    fallback = response.tracks
+                }
+
+                for track in response.tracks {
+                    let wireId = waveTrackKey(track)
+                    if !delivered.contains(wireId) {
+                        delivered.append(wireId)
+                    }
+                    if recent.contains(track.baseId) { continue }
+                    recent.insert(track.baseId)
+                    fresh.append(track)
+                }
+
+                if sessionId == nil { break }
+            }
+
+            var chosen = dedupeTracks(fresh)
+            if chosen.isEmpty {
+                let playingId = currentTrack?.baseId
+                let baseFallback = dedupeTracks(fallback).filter { $0.baseId != playingId }
+                let pool = baseFallback.isEmpty ? dedupeTracks(fallback) : baseFallback
+                if !pool.isEmpty {
+                    let offset = Int(Date().timeIntervalSince1970) % pool.count
+                    chosen = Array(pool[offset...]) + Array(pool[..<offset])
+                }
+            }
+
+            guard !chosen.isEmpty else {
                 isLoadingTrack = false
                 errorMessage = "Волна не вернула треков. Попробуй еще раз."
                 return
             }
 
-            if sessionWaveSeenIDs.count > 250 {
-                sessionWaveSeenIDs.removeAll()
-            }
-
-            // Avoid replaying the exact same initial tracks when restarting My Wave in the same app session
-            var candidates = dedupeTracks(response.tracks)
-            var fresh = candidates.filter { !sessionWaveSeenIDs.contains($0.baseId) }
-
-            if fresh.count < 2, let sid = response.radioSessionId, let seedId = candidates.last?.id {
-                await api.sendWaveFeedback(station: station, type: "skip", trackId: candidates.first?.id, batchId: response.batchId, totalPlayedSeconds: 0)
-                if let nextBatch = try? await api.waveSession(station: station, sessionId: sid, queue: [seedId]),
-                   !nextBatch.tracks.isEmpty {
-                    guard waveGen == loadGeneration else { return }
-                    response = nextBatch
-                    let nextCandidates = dedupeTracks(nextBatch.tracks)
-                    let nextFresh = nextCandidates.filter { !sessionWaveSeenIDs.contains($0.baseId) }
-                    if !nextFresh.isEmpty {
-                        fresh = nextFresh
-                    } else {
-                        candidates = nextCandidates
-                    }
-                }
-            }
-
-            let chosen: [YMTrack]
-            if !fresh.isEmpty {
-                let stale = candidates.filter { track in !fresh.contains(where: { $0.baseId == track.baseId }) }
-                chosen = fresh + stale
-            } else {
-                // Entire batch was already heard earlier -> rotate start offset so user gets a different track first
-                chosen = candidates.shuffled()
-            }
-
-            waveSessionId = response.radioSessionId
-            waveBatchId = response.batchId
+            // Only commit wave state AFTER network succeeded so failures never corrupt an active playlist!
+            isWave = true
+            stationId = station
+            stationName = name
+            waveSessionId = sessionId
+            waveBatchId = batchId
             queue = chosen
             originalQueue = chosen
             currentIndex = 0
             isShuffle = false
+            rememberWaveTracks(chosen)
 
+            let startedSession = sessionId
+            let startedBatch = batchId
+            let firstTrackId = chosen.first.map { waveTrackKey($0) }
             Task {
-                await api.sendWaveFeedback(station: station, type: "radioStarted")
+                await api.sendWaveFeedback(
+                    station: station,
+                    sessionId: startedSession,
+                    type: "radioStarted",
+                    trackId: firstTrackId,
+                    batchId: startedBatch
+                )
             }
             await loadCurrentTrack(autoplay: true, startAt: 0)
         } catch {
@@ -534,6 +607,13 @@ final class AudioPlayerService: ObservableObject {
     }
 
     func play() {
+        if isWave && waveNeedsRefreshOnResume {
+            waveNeedsRefreshOnResume = false
+            let st = stationId
+            let nm = stationName
+            Task { await startWave(station: st, name: nm) }
+            return
+        }
         guard currentTrack != nil else { return }
         if avPlayer.currentItem == nil {
             let resumeAt = progress.currentTime
@@ -626,13 +706,16 @@ final class AudioPlayerService: ObservableObject {
 
         if isWave, let current = currentTrack, !current.isExternal {
             let played = progress.currentTime
-            let sid = stationId
+            let st = stationId
+            let sid = waveSessionId
             let bid = waveBatchId
+            let wireId = waveTrackKey(current)
             Task {
                 await api.sendWaveFeedback(
-                    station: sid,
+                    station: st,
+                    sessionId: sid,
                     type: autoFinished ? "trackFinished" : "skip",
-                    trackId: current.id,
+                    trackId: wireId,
                     batchId: bid,
                     totalPlayedSeconds: played
                 )
@@ -742,9 +825,10 @@ final class AudioPlayerService: ObservableObject {
     }
 
     func moveQueueItems(from source: IndexSet, to destination: Int) {
-        let currentId = currentTrack?.id
+        var markers = queue.indices.map { $0 == currentIndex }
         queue.move(fromOffsets: source, toOffset: destination)
-        if let currentId, let newIdx = queue.firstIndex(where: { $0.id == currentId }) {
+        markers.move(fromOffsets: source, toOffset: destination)
+        if let newIdx = markers.firstIndex(of: true) {
             currentIndex = newIdx
         }
         persistSession()
@@ -784,14 +868,15 @@ final class AudioPlayerService: ObservableObject {
             let prefersOrig = await CensorBypassService.shared.prefersOriginal(for: track.id)
             if knownCensored && !prefersOrig {
                 if let cachedCensor = await AudioDiskCache.shared.cachedCensorFileURL(trackId: track.id),
-                   await AudioDiskCache.shared.copyToPermanentStorage(from: cachedCensor.url, trackId: track.id, codec: cachedCensor.codec) != nil {
+                   await AudioDiskCache.shared.copyToPermanentStorage(from: cachedCensor.url, trackId: track.id, codec: cachedCensor.codec, isCensor: true) != nil {
                     return
                 }
                 if let remoteURL = await CensorBypassService.shared.replacementURL(for: track.id) {
                     _ = try await AudioDiskCache.shared.downloadToPermanentStorage(
                         from: remoteURL,
                         trackId: track.id,
-                        codec: "unknown"
+                        codec: "unknown",
+                        isCensor: true
                     )
                     return
                 }
@@ -831,7 +916,7 @@ final class AudioPlayerService: ObservableObject {
         let nowPrefersOriginal = await CensorBypassService.shared.togglePreferOriginal(for: track.id)
         let resumeAt = progress.currentTime
         let wasPlaying = isPlaying
-        await loadCurrentTrack(autoplay: wasPlaying, startAt: resumeAt)
+        await loadCurrentTrack(autoplay: wasPlaying, startAt: resumeAt, forceOriginalStream: nowPrefersOriginal)
         return nowPrefersOriginal
     }
 
@@ -908,20 +993,36 @@ final class AudioPlayerService: ObservableObject {
         isExtendingWave = true
         defer { isExtendingWave = false }
 
-        let tailIds = queue.suffix(10).map { $0.id }
+        var delivered = queue.map { waveTrackKey($0) }
+        var known = waveHistorySet.union(queue.map { $0.baseId })
+
         do {
-            let resp = try await api.waveSession(
-                station: stationId,
-                sessionId: waveSessionId,
-                queue: tailIds
-            )
-            if let sid = resp.radioSessionId { waveSessionId = sid }
-            if let bid = resp.batchId { waveBatchId = bid }
-            let existingIds = Set(queue.map { $0.id })
-            let additions = resp.tracks.filter { !existingIds.contains($0.id) }
-            if !additions.isEmpty {
-                queue.append(contentsOf: additions)
-                originalQueue = queue
+            for _ in 0..<4 {
+                let resp = try await api.waveSession(
+                    station: stationId,
+                    sessionId: waveSessionId,
+                    queue: delivered
+                )
+                if let sid = resp.radioSessionId, !sid.isEmpty { waveSessionId = sid }
+                if let bid = resp.batchId, !bid.isEmpty { waveBatchId = bid }
+                if resp.tracks.isEmpty { break }
+
+                var additions: [YMTrack] = []
+                for track in resp.tracks {
+                    let wireId = waveTrackKey(track)
+                    if !delivered.contains(wireId) {
+                        delivered.append(wireId)
+                    }
+                    if known.insert(track.baseId).inserted {
+                        additions.append(track)
+                    }
+                }
+                if !additions.isEmpty {
+                    queue.append(contentsOf: additions)
+                    originalQueue = queue
+                    rememberWaveTracks(additions)
+                    return
+                }
             }
         } catch {
             // Keep existing queue intact if wave extend fails transiently.
@@ -958,29 +1059,37 @@ final class AudioPlayerService: ObservableObject {
         currentStreamInfo = nil
 
         if isWave {
-            sessionWaveSeenIDs.insert(track.baseId)
+            rememberWaveTracks([track])
         }
 
-        // -1. Permanent Offline Downloads ALWAYS win (zero network needed, works for both Yandex and SC/YT!)
-        if !forceOriginalStream,
-           let downloaded = await AudioDiskCache.shared.downloadedFileURL(trackId: track.id) {
+        // -1. Permanent Offline Downloads ALWAYS win immediately (ZERO network blocking, works in airplane mode!)
+        if let downloaded = await AudioDiskCache.shared.downloadedFileURL(trackId: track.id),
+           !(forceOriginalStream && downloaded.isCensorReplaced) {
             guard gen == loadGeneration else { return }
-            if track.isExternal {
-                isCensorAvailableForCurrent = false
-            } else {
-                isCensorAvailableForCurrent = await CensorBypassService.shared.isKnownCensored(track.id)
-            }
+            isCensorAvailableForCurrent = downloaded.isCensorReplaced
             let info = YMStreamInfo(
                 trackId: track.id,
                 url: downloaded.url,
                 codec: downloaded.codec,
                 bitrate: 0,
-                source: "offline",
-                isCensorReplaced: false
+                source: downloaded.isCensorReplaced ? "FckCensorData (офлайн)" : "offline",
+                isCensorReplaced: downloaded.isCensorReplaced
             )
             let item = AVPlayerItem(asset: AVURLAsset(url: downloaded.url))
             item.audioTimePitchAlgorithm = .timeDomain
             startPreparedItem(item, info: info, track: track, generation: gen, autoplay: autoplay, useCrossfade: useCrossfade)
+
+            // Non-blocking background check so dead Wi-Fi NEVER stalls offline playback
+            if !track.isExternal && !downloaded.isCensorReplaced {
+                let targetId = track.id
+                Task(priority: .utility) { [weak self] in
+                    let known = await CensorBypassService.shared.isKnownCensored(targetId)
+                    await MainActor.run {
+                        guard let self, self.loadGeneration == gen, self.currentTrack?.id == targetId else { return }
+                        self.isCensorAvailableForCurrent = known
+                    }
+                }
+            }
             return
         }
 
@@ -1190,13 +1299,16 @@ final class AudioPlayerService: ObservableObject {
         scheduleNextTrackPreload(generation: gen)
 
         if isWave && autoplay && !track.isExternal {
-            let sid = stationId
+            let st = stationId
+            let sid = waveSessionId
             let bid = waveBatchId
+            let wireId = waveTrackKey(track)
             Task {
                 await api.sendWaveFeedback(
-                    station: sid,
+                    station: st,
+                    sessionId: sid,
                     type: "trackStarted",
-                    trackId: track.id,
+                    trackId: wireId,
                     batchId: bid
                 )
             }
@@ -1266,6 +1378,11 @@ final class AudioPlayerService: ObservableObject {
         preloadTask = Task(priority: .utility) { [weak self] in
             try? await Task.sleep(nanoseconds: 2_200_000_000)
             guard let self, !Task.isCancelled, self.loadGeneration == gen else { return }
+
+            // Skip network preload completely if next track is already downloaded on iPhone disk
+            if await AudioDiskCache.shared.downloadedFileURL(trackId: nextTrack.id) != nil {
+                return
+            }
 
             if nextTrack.isExternal {
                 _ = try? await ExternalAudioService.shared.resolveStream(for: nextTrack)
@@ -1378,10 +1495,21 @@ final class AudioPlayerService: ObservableObject {
 
     func persistSession() {
         guard !queue.isEmpty else { return }
+        let maxKeep = 150
+        let windowQueue: [YMTrack]
+        let windowIndex: Int
+        if queue.count <= maxKeep {
+            windowQueue = queue
+            windowIndex = max(0, min(currentIndex, queue.count - 1))
+        } else {
+            let start = max(0, min(currentIndex - 30, queue.count - maxKeep))
+            windowQueue = Array(queue[start..<(start + maxKeep)])
+            windowIndex = max(0, min(currentIndex - start, windowQueue.count - 1))
+        }
         let session = PersistedPlaybackSession(
-            queue: Array(queue.prefix(150)),
-            originalQueue: Array(originalQueue.prefix(150)),
-            currentIndex: min(currentIndex, max(0, min(queue.count, 150) - 1)),
+            queue: windowQueue,
+            originalQueue: isShuffle ? Array(originalQueue.prefix(maxKeep)) : windowQueue,
+            currentIndex: windowIndex,
             positionSeconds: progress.currentTime,
             isShuffle: isShuffle,
             repeatMode: repeatMode,

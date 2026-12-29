@@ -15,6 +15,11 @@ struct BatchDownloadProgress: Equatable {
     let total: Int
 }
 
+struct LikedBackfillProgress: Equatable {
+    let loaded: Int
+    let total: Int
+}
+
 enum AppRoute: Hashable {
     case likedTracks
     case playlists
@@ -38,7 +43,6 @@ final class AppState: ObservableObject {
     @Published var selectedTab: MainTab = .home
     @Published var showFullPlayer: Bool = false
     @Published var showSettings: Bool = false
-    @Published var pendingRoute: AppRoute?
     @Published var pendingRouteByTab: [MainTab: AppRoute] = [:]
     @Published var trackForPlaylistSheet: YMTrack?
     @Published var pendingExternalSearchQuery: String?
@@ -64,6 +68,7 @@ final class AppState: ObservableObject {
     @Published var downloadedTrackIDs: Set<String> = []
     @Published var downloadingTrackIDs: Set<String> = []
     @Published var batchDownloadProgress: BatchDownloadProgress?
+    @Published var likedBackfillProgress: LikedBackfillProgress?
     @Published var likedAlbums: [YMAlbumBrief] = []
     @Published var likedArtists: [YMArtist] = []
     @Published var playlists: [YMPlaylist] = []
@@ -213,11 +218,13 @@ final class AppState: ObservableObject {
     func logout() async {
         player.stopAndClear()
         likedBackfillTask?.cancel()
+        likedBackfillProgress = nil
         batchDownloadTask?.cancel()
         batchDownloadProgress = nil
         KeychainStore.delete(.yandexOAuthToken)
         PersistenceStore.clearProfile()
         PersistenceStore.clearLibraryCaches()
+        PersistenceStore.clearWaveHistory()
         await api.updateToken("")
 
         // Clear WebView OAuth cookies so switching accounts actually prompts for login
@@ -231,6 +238,7 @@ final class AppState: ObservableObject {
         likedAlbumIDs = []
         likedArtistIDs = []
         likedTracks = []
+        likedExternalTracks = []
         likedAlbums = []
         likedArtists = []
         playlists = []
@@ -318,6 +326,8 @@ final class AppState: ObservableObject {
                 likedBackfillTask?.cancel()
                 if lIds.count > 300 {
                     let remainingIds = Array(lIds.dropFirst(300))
+                    let totalCount = lIds.count
+                    likedBackfillProgress = LikedBackfillProgress(loaded: loadedTracks.count, total: totalCount)
                     likedBackfillTask = Task { [weak self] in
                         guard let self else { return }
                         var allYandex = loadedTracks
@@ -329,19 +339,26 @@ final class AppState: ObservableObject {
                             if let batch = try? await self.api.tracks(ids: batchIds), !batch.isEmpty {
                                 if Task.isCancelled { return }
                                 var appended: [YMTrack] = []
-                                for t in batch where seenIds.insert(t.baseId).inserted {
+                                for t in batch where self.likedTrackIDs.contains(t.baseId) && seenIds.insert(t.baseId).inserted {
                                     appended.append(t)
                                     allYandex.append(t)
                                 }
                                 if !appended.isEmpty {
                                     self.likedTracks.append(contentsOf: appended)
                                 }
+                                self.likedBackfillProgress = LikedBackfillProgress(
+                                    loaded: min(totalCount, allYandex.count),
+                                    total: totalCount
+                                )
                             }
                         }
                         if !Task.isCancelled {
+                            self.likedBackfillProgress = nil
                             PersistenceStore.saveLikedTracksCache(allYandex)
                         }
                     }
+                } else {
+                    likedBackfillProgress = nil
                 }
             } else if likedTracks.isEmpty && !localExt.isEmpty {
                 likedTracks = localExt
@@ -376,13 +393,19 @@ final class AppState: ObservableObject {
 
     @discardableResult
     func createPlaylist(title: String) async -> YMPlaylist? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showToast("Введи название плейлиста")
+            return nil
+        }
         guard let uid = profile?.uid, uid > 0 else {
             showToast("Нет данных профиля")
             return nil
         }
         do {
-            let created = try await api.createPlaylist(uid: uid, title: title)
+            let created = try await api.createPlaylist(uid: uid, title: trimmed)
             playlists.insert(created, at: 0)
+            PersistenceStore.savePlaylistsCache(playlists)
             showToast("Плейлист «\(created.title)» создан")
             return created
         } catch {
@@ -393,9 +416,14 @@ final class AppState: ObservableObject {
 
     @discardableResult
     func renamePlaylist(_ playlist: YMPlaylist, to newTitle: String) async -> YMPlaylist? {
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showToast("Название не может быть пустым")
+            return nil
+        }
         guard let uid = profile?.uid, uid > 0 else { return nil }
         do {
-            let updated = try await api.renamePlaylist(uid: uid, kind: playlist.kind, title: newTitle)
+            let updated = try await api.renamePlaylist(uid: uid, kind: playlist.kind, title: trimmed)
             if let idx = playlists.firstIndex(where: { $0.id == playlist.id }) {
                 let merged = YMPlaylist(
                     kind: playlist.kind,
@@ -406,6 +434,7 @@ final class AppState: ObservableObject {
                     ownerName: updated.ownerName ?? playlist.ownerName
                 )
                 playlists[idx] = merged
+                PersistenceStore.savePlaylistsCache(playlists)
                 showToast("Переименовано в «\(merged.title)»")
                 return merged
             }
@@ -423,6 +452,7 @@ final class AppState: ObservableObject {
             try await api.deletePlaylist(uid: uid, kind: playlist.kind)
             playlists.removeAll { $0.id == playlist.id }
             settings.hiddenPlaylistIDs.remove(playlist.id)
+            PersistenceStore.savePlaylistsCache(playlists)
             showToast("Плейлист удалён")
             return true
         } catch {
@@ -445,6 +475,7 @@ final class AppState: ObservableObject {
                     coverURL: old.coverURL,
                     ownerName: old.ownerName
                 )
+                PersistenceStore.savePlaylistsCache(playlists)
             }
             showToast("Трек убран из плейлиста")
             return true
@@ -538,6 +569,7 @@ final class AppState: ObservableObject {
                         self.downloadedTrackIDs.insert(key)
                         self.downloadedTracks.removeAll { $0.baseId == key }
                         self.downloadedTracks.insert(track, at: 0)
+                        PersistenceStore.saveDownloadedTracks(self.downloadedTracks)
                         saved += 1
                     }
                 } catch {
@@ -547,9 +579,6 @@ final class AppState: ObservableObject {
                 processed += 1
                 if !Task.isCancelled {
                     self.batchDownloadProgress = BatchDownloadProgress(label: label, completed: processed, total: total)
-                    if saved > 0 && saved % 5 == 0 {
-                        PersistenceStore.saveDownloadedTracks(self.downloadedTracks)
-                    }
                 }
             }
             PersistenceStore.saveDownloadedTracks(self.downloadedTracks)
@@ -617,6 +646,7 @@ final class AppState: ObservableObject {
 
         do {
             try await api.setAlbumLike(uid: uid, albumId: album.id, remove: currentlyLiked)
+            PersistenceStore.saveLikedAlbumsCache(likedAlbums)
             showToast(currentlyLiked ? "Альбом убран из любимых" : "Альбом добавлен в медиатеку")
         } catch {
             if currentlyLiked { likedAlbumIDs.insert(album.id) } else { likedAlbumIDs.remove(album.id) }
@@ -646,6 +676,7 @@ final class AppState: ObservableObject {
 
         do {
             try await api.setArtistLike(uid: uid, artistId: artist.id, remove: currentlyLiked)
+            PersistenceStore.saveLikedArtistsCache(likedArtists)
             showToast(currentlyLiked ? "Отписка от артиста" : "Артист добавлен в медиатеку")
         } catch {
             if currentlyLiked { likedArtistIDs.insert(artist.id) } else { likedArtistIDs.remove(artist.id) }
@@ -671,8 +702,12 @@ final class AppState: ObservableObject {
                 stationInfo = updated
             }
             showToast("Настройки волны обновлены")
-            if player.isWave && player.isPlaying && player.stationId == YandexAPIClient.defaultStation {
-                await player.startWave(station: YandexAPIClient.defaultStation, name: "Моя волна")
+            if player.isWave && player.stationId == YandexAPIClient.defaultStation {
+                if player.isPlaying {
+                    await player.startWave(station: YandexAPIClient.defaultStation, name: "Моя волна")
+                } else {
+                    player.markWaveSettingsDirty()
+                }
             }
             return true
         } catch {
@@ -751,8 +786,15 @@ final class AppState: ObservableObject {
 
         do {
             try await api.setLike(uid: uid, trackId: idKey, dislike: false, remove: currentlyLiked)
+            PersistenceStore.saveLikedTracksCache(likedTracks.filter { !$0.isExternal })
             if !currentlyLiked && player.isWave {
-                await api.sendWaveFeedback(station: player.stationId, type: "like", trackId: track.id)
+                await api.sendWaveFeedback(
+                    station: player.stationId,
+                    sessionId: player.currentWaveSessionId,
+                    type: "like",
+                    trackId: track.id,
+                    batchId: player.currentWaveBatchId
+                )
             }
             if !currentlyLiked && settings.autoDownloadLikedTracks && !isDownloaded(track) {
                 Task { await self.autoDownloadSingleTrack(track) }
@@ -794,9 +836,16 @@ final class AppState: ObservableObject {
 
         do {
             try await api.setLike(uid: uid, trackId: idKey, dislike: true, remove: currentlyDisliked)
+            PersistenceStore.saveLikedTracksCache(likedTracks.filter { !$0.isExternal })
             if !currentlyDisliked {
                 if player.isWave {
-                    await api.sendWaveFeedback(station: player.stationId, type: "dislike", trackId: track.id)
+                    await api.sendWaveFeedback(
+                        station: player.stationId,
+                        sessionId: player.currentWaveSessionId,
+                        type: "dislike",
+                        trackId: track.id,
+                        batchId: player.currentWaveBatchId
+                    )
                 }
                 showToast("Трек добавлен в дизлайки")
                 if skipIfCurrent && player.currentTrack?.id == track.id {
