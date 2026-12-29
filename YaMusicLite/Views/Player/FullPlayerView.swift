@@ -201,7 +201,27 @@ struct FullPlayerView: View {
                         .foregroundStyle(Color.white)
                         .lineLimit(2)
 
-                    if let firstArtist = track.artists.first {
+                    if track.artists.count > 1 {
+                        Menu {
+                            ForEach(track.artists) { artist in
+                                Button {
+                                    appState.navigateFromPlayer(to: .artist(artist.id, artist.name))
+                                } label: {
+                                    Label(artist.name, systemImage: "person.circle")
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(track.artistNames)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Color.white.opacity(0.68))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(Color.white.opacity(0.45))
+                            }
+                        }
+                    } else if let firstArtist = track.artists.first {
                         Button {
                             appState.navigateFromPlayer(to: .artist(firstArtist.id, firstArtist.name))
                         } label: {
@@ -422,7 +442,25 @@ struct FullPlayerView: View {
                     Label("Моя волна по треку", systemImage: "waveform")
                 }
 
-                if let firstArtist = track.artists.first {
+                if track.artists.count > 1 {
+                    Menu {
+                        ForEach(track.artists) { artist in
+                            Button {
+                                Task {
+                                    await player.startWave(
+                                        station: "artist:\(artist.id)",
+                                        name: "Волна: \(artist.name)"
+                                    )
+                                    appState.showToast("Волна по артисту \(artist.name)")
+                                }
+                            } label: {
+                                Text(artist.name)
+                            }
+                        }
+                    } label: {
+                        Label("Волна по артисту", systemImage: "waveform.path")
+                    }
+                } else if let firstArtist = track.artists.first {
                     Button {
                         Task {
                             await player.startWave(
@@ -497,7 +535,19 @@ struct FullPlayerView: View {
                     }
                 }
 
-                if let firstArtist = track.artists.first {
+                if track.artists.count > 1 {
+                    Menu {
+                        ForEach(track.artists) { artist in
+                            Button {
+                                appState.navigateFromPlayer(to: .artist(artist.id, artist.name))
+                            } label: {
+                                Text(artist.name)
+                            }
+                        }
+                    } label: {
+                        Label("Перейти к исполнителю", systemImage: "person.circle")
+                    }
+                } else if let firstArtist = track.artists.first {
                     Button {
                         appState.navigateFromPlayer(to: .artist(firstArtist.id, firstArtist.name))
                     } label: {

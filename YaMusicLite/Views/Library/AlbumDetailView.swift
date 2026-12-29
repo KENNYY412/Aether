@@ -36,7 +36,26 @@ struct AlbumDetailView: View {
                             .foregroundStyle(Theme.foreground)
                             .multilineTextAlignment(.center)
 
-                        if let firstArtist = detail.artists.first {
+                        if detail.artists.count > 1 {
+                            Menu {
+                                ForEach(detail.artists) { artist in
+                                    Button {
+                                        path.append(AppRoute.artist(artist.id, artist.name))
+                                    } label: {
+                                        Label(artist.name, systemImage: "person.circle")
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(detail.artists.map { $0.name }.joined(separator: ", "))
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(settings.accentColor)
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(settings.accentColor.opacity(0.75))
+                                }
+                            }
+                        } else if let firstArtist = detail.artists.first {
                             Button {
                                 path.append(AppRoute.artist(firstArtist.id, firstArtist.name))
                             } label: {

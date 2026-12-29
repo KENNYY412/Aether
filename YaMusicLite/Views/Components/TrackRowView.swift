@@ -123,11 +123,25 @@ struct TrackRowView: View {
                 )
             }
 
-            if let firstArtist = track.artists.first, let onOpenArtist {
-                Button {
-                    onOpenArtist(firstArtist)
-                } label: {
-                    Label("Перейти к артисту", systemImage: "person.circle")
+            if let onOpenArtist {
+                if track.artists.count > 1 {
+                    Menu {
+                        ForEach(track.artists) { artist in
+                            Button {
+                                onOpenArtist(artist)
+                            } label: {
+                                Text(artist.name)
+                            }
+                        }
+                    } label: {
+                        Label("Перейти к артисту", systemImage: "person.circle")
+                    }
+                } else if let firstArtist = track.artists.first {
+                    Button {
+                        onOpenArtist(firstArtist)
+                    } label: {
+                        Label("Перейти к артисту", systemImage: "person.circle")
+                    }
                 }
             }
 
