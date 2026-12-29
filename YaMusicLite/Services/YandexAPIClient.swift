@@ -244,7 +244,7 @@ actor YandexAPIClient {
         }
         var body: [String: Any] = [
             "type": type,
-            "from": "yamusiclite"
+            "from": "aether"
         ]
         if let trackId, !trackId.isEmpty {
             body["trackId"] = trackId

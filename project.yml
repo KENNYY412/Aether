@@ -1,6 +1,6 @@
-name: YaMusicLite
+name: Aether
 options:
-  bundleIdPrefix: com.yamusiclite.app
+  bundleIdPrefix: com.aether.music
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true
@@ -13,7 +13,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
 
 targets:
-  YaMusicLite:
+  Aether:
     type: application
     platform: iOS
     deploymentTarget: "16.0"
@@ -23,8 +23,8 @@ targets:
           - "**/.DS_Store"
     settings:
       base:
-        PRODUCT_NAME: YaMusicLite
-        PRODUCT_BUNDLE_IDENTIFIER: com.yamusiclite.app.k7m9x2
+        PRODUCT_NAME: Aether
+        PRODUCT_BUNDLE_IDENTIFIER: com.aether.music.app
         MARKETING_VERSION: "1.0.0"
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: YaMusicLite/Info.plist

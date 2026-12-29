@@ -131,8 +131,8 @@ final class SettingsStore: ObservableObject {
         let waveRaw = defaults.string(forKey: Keys.waveVisualStyle) ?? YMWaveVisualStyle.orb.rawValue
         self.waveVisualStyle = YMWaveVisualStyle(rawValue: waveRaw) ?? .orb
 
-        let accentRaw = defaults.string(forKey: Keys.accentTheme) ?? YMAccentTheme.gold.rawValue
-        self.accentTheme = YMAccentTheme(rawValue: accentRaw) ?? .gold
+        let accentRaw = defaults.string(forKey: Keys.accentTheme) ?? YMAccentTheme.violet.rawValue
+        self.accentTheme = YMAccentTheme(rawValue: accentRaw) ?? .violet
 
         if defaults.object(forKey: Keys.showPlayerMiniLyrics) == nil {
             self.showPlayerMiniLyrics = true

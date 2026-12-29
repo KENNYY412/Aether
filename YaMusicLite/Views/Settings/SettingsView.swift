@@ -285,10 +285,10 @@ struct SettingsView: View {
 
                 Section {
                     HStack {
-                        Text("YaMusicLite")
+                        Text("Aether")
                             .foregroundStyle(Theme.foregroundDim)
                         Spacer()
-                        Text("v1.0 (iOS 16+)")
+                        Text("v1.0.0 (iOS 16+)")
                             .foregroundStyle(Theme.foregroundFaint)
                     }
                     .listRowBackground(Theme.surface)

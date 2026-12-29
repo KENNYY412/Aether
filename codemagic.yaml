@@ -1,6 +1,6 @@
 workflows:
   ios-unsigned-ipa:
-    name: Build YaMusicLite Unsigned IPA
+    name: Build Aether Unsigned IPA
     instance_type: mac_mini_m2
     max_build_duration: 30
     environment:
@@ -15,8 +15,8 @@ workflows:
       - name: Build unsigned Release iOS app
         script: |
           xcodebuild build \
-            -project YaMusicLite.xcodeproj \
-            -scheme YaMusicLite \
+            -project Aether.xcodeproj \
+            -scheme Aether \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
@@ -24,18 +24,18 @@ workflows:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
-      - name: Package YaMusicLite.ipa
+      - name: Package Aether.ipa
         script: |
-          APP_PATH="build/Build/Products/Release-iphoneos/YaMusicLite.app"
+          APP_PATH="build/Build/Products/Release-iphoneos/Aether.app"
           if [ ! -d "$APP_PATH" ]; then
             echo "App bundle not found at $APP_PATH"
             find build -maxdepth 5 -name "*.app"
             exit 1
           fi
-          rm -rf Payload YaMusicLite.ipa
+          rm -rf Payload Aether.ipa
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          zip -r -y YaMusicLite.ipa Payload
-          ls -lh YaMusicLite.ipa
+          zip -r -y Aether.ipa Payload
+          ls -lh Aether.ipa
     artifacts:
-      - YaMusicLite.ipa
+      - Aether.ipa

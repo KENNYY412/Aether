@@ -1,0 +1,40 @@
+{
+  "name": "Aether",
+  "identifier": "com.aether.music.source",
+  "subtitle": "Независимый OLED-плеер для iOS",
+  "description": "Официальный источник релизов Aether - быстрого нативного музыкального клиента для iOS 16+ на чистом SwiftUI без сторонних зависимостей.",
+  "iconURL": "https://raw.githubusercontent.com/KENNYY412/Aether/main/assets/icon.png",
+  "website": "https://github.com/KENNYY412/Aether",
+  "tintColor": "#A855F7",
+  "featuredApps": [
+    "com.aether.music.app"
+  ],
+  "apps": [
+    {
+      "name": "Aether",
+      "bundleIdentifier": "com.aether.music.app",
+      "developerName": "Aether Project",
+      "subtitle": "OLED-плеер с FLAC, текстами и обходом цензуры",
+      "localizedDescription": "Нативный музыкальный клиент для iOS 16+ на чистом SwiftUI:\n\n- Настоящий черный OLED-интерфейс и 5 цветовых тем\n- Стриминг в Lossless FLAC и MP3/AAC с локальным кэшированием\n- Моя волна с полным набором фильтров и выбором визуализации\n- Автоматический обход цензуры для треков и пометки 18+\n- Внешний поиск удаленных треков через SoundCloud и YouTube\n- Синхронизированные тексты песен (LRCLIB, Яндекс, Genius)\n- Кроссфейд, скорость воспроизведения, таймер сна и локальная статистика",
+      "iconURL": "https://raw.githubusercontent.com/KENNYY412/Aether/main/assets/icon.png",
+      "tintColor": "#A855F7",
+      "category": "entertainment",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "buildVersion": "1",
+          "date": "2026-04-01",
+          "localizedDescription": "Первый публичный релиз Aether: OLED-интерфейс, Lossless FLAC, Моя волна, обход цензуры, поиск по SoundCloud и YouTube, синхронизированные тексты (LRCLIB / Genius), кроссфейд, статистика и кнопка избранного на экране блокировки.",
+          "downloadURL": "https://github.com/KENNYY412/Aether/releases/latest/download/Aether.ipa",
+          "size": 5500000,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
+    }
+  ],
+  "news": []
+}

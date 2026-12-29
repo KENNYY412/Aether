@@ -13,13 +13,13 @@ struct PersistedPlaybackSession: Codable, Sendable {
 }
 
 enum PersistenceStore {
-    private static let ioQueue = DispatchQueue(label: "com.yamusiclite.persistence", qos: .utility)
+    private static let ioQueue = DispatchQueue(label: "com.aether.persistence", qos: .utility)
 
     private static var baseDirectory: URL {
         let fm = FileManager.default
         let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fm.temporaryDirectory
-        let dir = appSupport.appendingPathComponent("YaMusicLite", isDirectory: true)
+        let dir = appSupport.appendingPathComponent("Aether", isDirectory: true)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

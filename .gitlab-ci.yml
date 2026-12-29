@@ -15,8 +15,8 @@ build_ios_ipa:
     - xcodegen generate
     - |
       xcodebuild build \
-        -project YaMusicLite.xcodeproj \
-        -scheme YaMusicLite \
+        -project Aether.xcodeproj \
+        -scheme Aether \
         -configuration Release \
         -sdk iphoneos \
         -destination 'generic/platform=iOS' \
@@ -25,19 +25,19 @@ build_ios_ipa:
         CODE_SIGNING_REQUIRED=NO \
         CODE_SIGN_IDENTITY=""
     - |
-      APP_PATH="build/Build/Products/Release-iphoneos/YaMusicLite.app"
+      APP_PATH="build/Build/Products/Release-iphoneos/Aether.app"
       if [ ! -d "$APP_PATH" ]; then
         echo "App bundle not found at $APP_PATH"
         find build -maxdepth 5 -name "*.app"
         exit 1
       fi
-      rm -rf Payload YaMusicLite.ipa
+      rm -rf Payload Aether.ipa
       mkdir -p Payload
       cp -R "$APP_PATH" Payload/
-      zip -r -y YaMusicLite.ipa Payload
-      ls -lh YaMusicLite.ipa
+      zip -r -y Aether.ipa Payload
+      ls -lh Aether.ipa
   artifacts:
-    name: "YaMusicLite-iOS-IPA"
+    name: "Aether-iOS-IPA"
     paths:
-      - YaMusicLite.ipa
+      - Aether.ipa
     expire_in: 7 days

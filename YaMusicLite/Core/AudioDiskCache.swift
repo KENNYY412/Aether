@@ -70,7 +70,7 @@ actor AudioDiskCache {
 
         var request = URLRequest(url: remoteURL)
         request.timeoutInterval = 20
-        request.setValue("YaMusicLite/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("Aether/1.0", forHTTPHeaderField: "User-Agent")
 
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse,

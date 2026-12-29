@@ -15,7 +15,7 @@ struct RootView: View {
                         .foregroundStyle(settings.accentColor)
                     ProgressView()
                         .tint(settings.accentColor)
-                    Text("Подключение к Яндекс Музыке...")
+                    Text("Загрузка медиатеки...")
                         .font(.subheadline)
                         .foregroundStyle(Theme.foregroundDim)
                 }

@@ -38,7 +38,7 @@ struct StatsView: View {
                         Text("Статистика пока пуста")
                             .font(.headline)
                             .foregroundStyle(Theme.foreground)
-                        Text("Слушай треки в YaMusicLite - здесь автоматически соберутся твои топы артистов, треков и время прослушивания.")
+                        Text("Слушай треки в Aether - здесь автоматически соберутся твои топы артистов, треков и время прослушивания.")
                             .font(.subheadline)
                             .foregroundStyle(Theme.foregroundDim)
                             .multilineTextAlignment(.center)

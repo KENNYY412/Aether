@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-echo "=== YaMusicLite: подготовка проекта для Xcode ==="
+echo "=== Aether: подготовка проекта для Xcode ==="
 
 # 1. Check Xcode / Command Line Tools
 if ! xcode-select -p >/dev/null 2>&1; then
@@ -37,14 +37,14 @@ else
 fi
 
 # 3. Generate Xcode project
-echo "[*] Генерирую YaMusicLite.xcodeproj..."
+echo "[*] Генерирую Aether.xcodeproj..."
 xcodegen generate
 
-if [ ! -d "YaMusicLite.xcodeproj" ]; then
-  echo "[!] Не удалось создать YaMusicLite.xcodeproj"
+if [ ! -d "Aether.xcodeproj" ]; then
+  echo "[!] Не удалось создать Aether.xcodeproj"
   exit 1
 fi
 
 # 4. Open in Xcode
-echo "[OK] Готово! Открываю YaMusicLite.xcodeproj в Xcode..."
-open YaMusicLite.xcodeproj
+echo "[OK] Готово! Открываю Aether.xcodeproj в Xcode..."
+open Aether.xcodeproj

@@ -7,7 +7,7 @@ enum KeychainKey: String {
 }
 
 enum KeychainStore {
-    private static let service = "com.yamusiclite.keychain"
+    private static let service = "com.aether.keychain"
 
     @discardableResult
     static func save(_ value: String, for key: KeychainKey) -> Bool {

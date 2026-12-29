@@ -70,7 +70,7 @@ actor CensorBypassService {
             guard let url = URL(string: urlString) else { continue }
             var req = URLRequest(url: url)
             req.timeoutInterval = 12
-            req.setValue("YaMusicLite/1.0", forHTTPHeaderField: "User-Agent")
+            req.setValue("Aether/1.0", forHTTPHeaderField: "User-Agent")
 
             guard let (data, response) = try? await URLSession.shared.data(for: req),
                   let http = response as? HTTPURLResponse,

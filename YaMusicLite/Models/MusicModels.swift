@@ -263,10 +263,10 @@ enum YMAccentTheme: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .gold: return "Яндекс Желтый"
-        case .crimson: return "Mashiro Алый"
+        case .gold: return "Золотой"
+        case .crimson: return "Алый"
         case .monochrome: return "Чистый Белый"
-        case .violet: return "Фиолетовый"
+        case .violet: return "Aether Фиолетовый"
         case .emerald: return "Изумрудный"
         }
     }

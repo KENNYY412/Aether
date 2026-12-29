@@ -14,25 +14,23 @@ struct AuthView: View {
                 Spacer(minLength: 28)
 
                 // Brand Header
-                VStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 24, style: .continuous)
-                            .fill(Theme.surface)
-                            .frame(width: 84, height: 84)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                    .stroke(settings.accentColor.opacity(0.45), lineWidth: 1.5)
-                            )
-                        Image(systemName: "waveform")
-                            .font(.system(size: 38, weight: .bold))
-                            .foregroundStyle(settings.accentColor)
-                    }
+                VStack(spacing: 14) {
+                    Image("AetherMark")
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 92, height: 92)
+                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                .stroke(settings.accentColor.opacity(0.45), lineWidth: 1.2)
+                        )
+                        .shadow(color: settings.accentColor.opacity(0.35), radius: 18, x: 0, y: 8)
 
-                    Text("YaMusicLite")
-                        .font(.title.bold())
+                    Text("Aether")
+                        .font(.system(size: 32, weight: .bold, design: .rounded))
                         .foregroundStyle(Theme.foreground)
 
-                    Text("Нативный клиент Яндекс Музыки в стиле mashiro")
+                    Text("Независимый OLED-плеер для твоей музыки")
                         .font(.subheadline)
                         .foregroundStyle(Theme.foregroundDim)
                         .multilineTextAlignment(.center)

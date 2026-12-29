@@ -311,7 +311,7 @@ actor YandexLyricsService {
         guard let url = URL(string: urlString) else { return nil }
         var request = URLRequest(url: url)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("YaMusicLite/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue("Aether/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode) else {

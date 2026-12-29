@@ -33,14 +33,14 @@ final class ListeningStatsStore: ObservableObject {
 
     @Published private(set) var snapshot: ListeningStatsSnapshot
 
-    private let ioQueue = DispatchQueue(label: "com.yamusiclite.stats", qos: .utility)
+    private let ioQueue = DispatchQueue(label: "com.aether.stats", qos: .utility)
     private let fileURL: URL
 
     private init() {
         let fm = FileManager.default
         let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fm.temporaryDirectory
-        let dir = appSupport.appendingPathComponent("YaMusicLite", isDirectory: true)
+        let dir = appSupport.appendingPathComponent("Aether", isDirectory: true)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         self.fileURL = dir.appendingPathComponent("listening_stats.json")
 
