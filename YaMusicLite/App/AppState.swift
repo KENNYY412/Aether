@@ -15,6 +15,7 @@ enum AppRoute: Hashable {
     case playlist(YMPlaylist)
     case album(String, String?)
     case artist(String, String?)
+    case artistTracks(String, String)
 }
 
 @MainActor

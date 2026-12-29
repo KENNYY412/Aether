@@ -591,6 +591,35 @@ actor YandexAPIClient {
         )
     }
 
+    struct YMArtistTracksPage: Sendable {
+        let tracks: [YMTrack]
+        let total: Int
+        let page: Int
+        let perPage: Int
+
+        var hasMore: Bool {
+            if total > 0 {
+                return (page + 1) * max(1, perPage) < total
+            }
+            return tracks.count >= perPage
+        }
+    }
+
+    func artistTracks(artistId: String, page: Int = 0, pageSize: Int = 50) async throws -> YMArtistTracksPage {
+        let result = try await getResult(path: "/artists/\(artistId)/tracks?page=\(page)&page-size=\(pageSize)")
+        let tracks = (result["tracks"]?.arrayValue ?? []).compactMap(Self.parseTrack)
+        let pager = result["pager"]
+        let total = Int(pager?["total"]?.intValue ?? 0)
+        let perPage = Int(pager?["perPage"]?.intValue ?? pager?["per_page"]?.intValue ?? Int64(pageSize))
+        let respPage = Int(pager?["page"]?.intValue ?? Int64(page))
+        return YMArtistTracksPage(
+            tracks: tracks,
+            total: total,
+            page: respPage,
+            perPage: max(1, perPage)
+        )
+    }
+
     func track(trackId: String) async throws -> YMTrack {
         let list = try await tracks(ids: [trackId])
         guard let first = list.first else {

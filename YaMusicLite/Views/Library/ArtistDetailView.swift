@@ -99,9 +99,15 @@ struct ArtistDetailView: View {
 
                     if !detail.popularTracks.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            SectionHeaderView(title: "Популярные треки")
+                            SectionHeaderView(
+                                title: "Популярные треки",
+                                actionTitle: "Показать все",
+                                action: {
+                                    path.append(AppRoute.artistTracks(detail.id, detail.name))
+                                }
+                            )
                             LazyVStack(spacing: 2) {
-                                ForEach(Array(detail.popularTracks.prefix(15).enumerated()), id: \.element.id) { idx, track in
+                                ForEach(Array(detail.popularTracks.prefix(10).enumerated()), id: \.offset) { idx, track in
                                     TrackRowView(
                                         track: track,
                                         onTap: {
@@ -113,6 +119,29 @@ struct ArtistDetailView: View {
                                     )
                                 }
                             }
+
+                            Button {
+                                path.append(AppRoute.artistTracks(detail.id, detail.name))
+                            } label: {
+                                HStack(spacing: 6) {
+                                    let countSuffix = (detail.tracksCount ?? 0) > 0 ? " (\(detail.tracksCount!))" : ""
+                                    Text("Показать все треки\(countSuffix)")
+                                        .font(.subheadline.weight(.semibold))
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .foregroundStyle(settings.accentColor)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(Theme.surface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous)
+                                        .stroke(Theme.line, lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 4)
                         }
                     }
 

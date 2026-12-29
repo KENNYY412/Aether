@@ -43,6 +43,8 @@ struct HomeView: View {
                     AlbumDetailView(albumId: id, initialTitle: title, path: $path)
                 case .artist(let id, let name):
                     ArtistDetailView(artistId: id, initialName: name, path: $path)
+                case .artistTracks(let id, let name):
+                    ArtistTracksView(artistId: id, artistName: name, path: $path)
                 }
             }
             .sheet(isPresented: $showWaveSettings) {
