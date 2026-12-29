@@ -70,7 +70,24 @@ actor ExternalAudioService {
     func resolveStream(for track: YMTrack) async throws -> YMStreamInfo {
         if track.id.hasPrefix("sc:") {
             let rawId = String(track.id.dropFirst(3))
-            return try await resolveSoundCloudStream(trackId: track.id, numericId: rawId)
+            return try await resolveSoundCloudStream(trackId: track.id, numericId: rawId, preferProgressive: false)
+        }
+        if track.id.hasPrefix("yt:") {
+            let videoId = String(track.id.dropFirst(3))
+            return try await resolveYouTubeStream(trackId: track.id, videoId: videoId)
+        }
+        throw YMAPIError.invalidURL
+    }
+
+    /// Resolves a direct downloadable audio file URL (prefers progressive MP3 on SoundCloud instead of HLS .m3u8).
+    func resolveDownloadStream(for track: YMTrack) async throws -> YMStreamInfo {
+        if track.id.hasPrefix("sc:") {
+            let rawId = String(track.id.dropFirst(3))
+            let info = try await resolveSoundCloudStream(trackId: track.id, numericId: rawId, preferProgressive: true)
+            if info.url.pathExtension.lowercased() == "m3u8" || info.url.absoluteString.contains(".m3u8") {
+                throw YMAPIError.network("Этот трек SoundCloud доступен только в HLS-потоке и не поддерживается для офлайн-загрузки")
+            }
+            return info
         }
         if track.id.hasPrefix("yt:") {
             let videoId = String(track.id.dropFirst(3))
@@ -229,7 +246,7 @@ actor ExternalAudioService {
             .map { $0.track }
     }
 
-    private func resolveSoundCloudStream(trackId: String, numericId: String) async throws -> YMStreamInfo {
+    private func resolveSoundCloudStream(trackId: String, numericId: String, preferProgressive: Bool = false) async throws -> YMStreamInfo {
         guard var cid = await soundCloudClientId() else {
             throw YMAPIError.network("SoundCloud недоступен")
         }
@@ -246,7 +263,14 @@ actor ExternalAudioService {
             throw YMAPIError.emptyResult("Не найден аудиопоток SoundCloud для этого трека")
         }
 
-        let ordered = transcodings.sorted { scoreSCTranscoding($0) > scoreSCTranscoding($1) }
+        let ordered: [SCTranscoding]
+        if preferProgressive {
+            let prog = transcodings.filter { $0.protocolName == "progressive" }
+            let rest = transcodings.filter { $0.protocolName != "progressive" }
+            ordered = prog + rest.sorted { scoreSCTranscoding($0) > scoreSCTranscoding($1) }
+        } else {
+            ordered = transcodings.sorted { scoreSCTranscoding($0) > scoreSCTranscoding($1) }
+        }
 
         for candidate in ordered {
             let sep = candidate.url.contains("?") ? "&" : "?"

@@ -5,6 +5,7 @@ actor AudioDiskCache {
 
     private let fileManager = FileManager.default
     private let directory: URL
+    private let downloadsDirectory: URL
     private var activeDownloads: Set<String> = []
     private static let knownExtensions = ["mp3", "m4a", "flac", "aac", "wav", "ogg"]
 
@@ -14,6 +15,142 @@ actor AudioDiskCache {
         let dir = caches.appendingPathComponent("AudioCache", isDirectory: true)
         self.directory = dir
         try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fileManager.temporaryDirectory
+        let dlDir = appSupport.appendingPathComponent("Aether/Downloads", isDirectory: true)
+        self.downloadsDirectory = dlDir
+        try? fileManager.createDirectory(at: dlDir, withIntermediateDirectories: true)
+    }
+
+    private func canonicalTrackKey(_ trackId: String) -> String {
+        if trackId.hasPrefix("sc:") || trackId.hasPrefix("yt:") {
+            return safeFilename(trackId)
+        }
+        let baseId = trackId.split(separator: ":").first.map(String.init) ?? trackId
+        return safeFilename(baseId)
+    }
+
+    // MARK: - Permanent Offline Downloads (never evicted by LRU cache)
+
+    func downloadedFileURL(trackId: String) -> (url: URL, codec: String)? {
+        let prefix = "dl_\(canonicalTrackKey(trackId))"
+        for ext in Self.knownExtensions {
+            let candidate = downloadsDirectory.appendingPathComponent("\(prefix).\(ext)")
+            if fileManager.fileExists(atPath: candidate.path) {
+                let size = (try? candidate.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                if size > 4096 {
+                    let codec = (ext == "m4a") ? "aac" : ext
+                    return (candidate, codec)
+                } else {
+                    try? fileManager.removeItem(at: candidate)
+                }
+            }
+        }
+        return nil
+    }
+
+    func copyToPermanentStorage(from localURL: URL, trackId: String, codec: String) -> (url: URL, codec: String)? {
+        if let existing = downloadedFileURL(trackId: trackId) {
+            return existing
+        }
+        let ext = localURL.pathExtension.isEmpty ? fileExtension(for: codec, url: localURL) : localURL.pathExtension.lowercased()
+        let target = downloadsDirectory.appendingPathComponent("dl_\(canonicalTrackKey(trackId)).\(ext)")
+        do {
+            if fileManager.fileExists(atPath: target.path) {
+                try? fileManager.removeItem(at: target)
+            }
+            try fileManager.copyItem(at: localURL, to: target)
+            return (target, codec.isEmpty ? ext : codec)
+        } catch {
+            return nil
+        }
+    }
+
+    func downloadToPermanentStorage(
+        from remoteURL: URL,
+        trackId: String,
+        codec: String,
+        headers: [String: String] = [:]
+    ) async throws -> (url: URL, codec: String) {
+        if let existing = downloadedFileURL(trackId: trackId) {
+            return existing
+        }
+
+        var request = URLRequest(url: remoteURL)
+        request.timeoutInterval = 60
+        for (k, v) in headers {
+            request.setValue(v, forHTTPHeaderField: k)
+        }
+        if request.value(forHTTPHeaderField: "User-Agent") == nil {
+            request.setValue("Aether/1.0", forHTTPHeaderField: "User-Agent")
+        }
+
+        let (tempURL, response) = try await URLSession.shared.download(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            try? fileManager.removeItem(at: tempURL)
+            throw YMAPIError.network("Не удалось скачать трек")
+        }
+
+        let fileSize = (try? tempURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard fileSize > 4096 else {
+            try? fileManager.removeItem(at: tempURL)
+            throw YMAPIError.network("Скачанный файл поврежден или пуст")
+        }
+
+        var resolvedExt = fileExtension(for: codec, url: remoteURL)
+        var resolvedCodec = codec
+        if codec.isEmpty || codec == "unknown" {
+            if let handle = try? FileHandle(forReadingFrom: tempURL) {
+                let headerData = (try? handle.read(upToCount: 32)) ?? Data()
+                try? handle.close()
+                if !headerData.isEmpty {
+                    let detected = CensorBypassService.detectAudioFormat(from: headerData)
+                    resolvedExt = detected.ext
+                    resolvedCodec = detected.codec
+                }
+            }
+        }
+
+        let target = downloadsDirectory.appendingPathComponent("dl_\(canonicalTrackKey(trackId)).\(resolvedExt)")
+        if fileManager.fileExists(atPath: target.path) {
+            try? fileManager.removeItem(at: target)
+        }
+        try fileManager.moveItem(at: tempURL, to: target)
+        return (target, resolvedCodec.isEmpty ? resolvedExt : resolvedCodec)
+    }
+
+    func removeDownload(trackId: String) {
+        let prefix = "dl_\(canonicalTrackKey(trackId))"
+        for ext in Self.knownExtensions {
+            let candidate = downloadsDirectory.appendingPathComponent("\(prefix).\(ext)")
+            if fileManager.fileExists(atPath: candidate.path) {
+                try? fileManager.removeItem(at: candidate)
+            }
+        }
+    }
+
+    func downloadsSizeBytes() -> UInt64 {
+        guard let files = try? fileManager.contentsOfDirectory(
+            at: downloadsDirectory,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+
+        var total: UInt64 = 0
+        for file in files {
+            let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            total += UInt64(max(0, size))
+        }
+        return total
+    }
+
+    func clearDownloads() {
+        if let files = try? fileManager.contentsOfDirectory(at: downloadsDirectory, includingPropertiesForKeys: nil) {
+            for file in files {
+                try? fileManager.removeItem(at: file)
+            }
+        }
     }
 
     func cachedFileURL(trackId: String, quality: YMAudioQuality) -> URL? {

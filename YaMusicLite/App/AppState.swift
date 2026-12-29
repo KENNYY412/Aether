@@ -12,6 +12,7 @@ enum MainTab: Hashable {
 enum AppRoute: Hashable {
     case likedTracks
     case playlists
+    case downloads
     case likedAlbums
     case likedArtists
     case stats
@@ -32,6 +33,9 @@ final class AppState: ObservableObject {
     @Published var showFullPlayer: Bool = false
     @Published var showSettings: Bool = false
     @Published var pendingRoute: AppRoute?
+    @Published var pendingRouteByTab: [MainTab: AppRoute] = [:]
+    @Published var trackForPlaylistSheet: YMTrack?
+    @Published var pendingExternalSearchQuery: String?
     @Published var tabResetCounts: [MainTab: Int] = [
         .home: 0,
         .search: 0,
@@ -50,10 +54,15 @@ final class AppState: ObservableObject {
     @Published var censorBypassTrackIDs: Set<String> = []
     @Published var likedTracks: [YMTrack] = []
     @Published var likedExternalTracks: [YMTrack] = []
+    @Published var downloadedTracks: [YMTrack] = []
+    @Published var downloadedTrackIDs: Set<String> = []
+    @Published var downloadingTrackIDs: Set<String> = []
     @Published var likedAlbums: [YMAlbumBrief] = []
     @Published var likedArtists: [YMArtist] = []
     @Published var playlists: [YMPlaylist] = []
     @Published var isLoadingLibrary: Bool = false
+
+    private var likedBackfillTask: Task<Void, Never>?
 
     var visiblePlaylists: [YMPlaylist] {
         playlists.filter { !settings.hiddenPlaylistIDs.contains($0.id) }
@@ -88,11 +97,31 @@ final class AppState: ObservableObject {
         self.player = AudioPlayerService(api: api, settings: settings)
         self.profile = PersistenceStore.loadProfile()
         let savedExternalLikes = PersistenceStore.loadLikedExternalTracks()
+        let cachedLikedTracks = PersistenceStore.loadLikedTracksCache()
+        let cachedPlaylists = PersistenceStore.loadPlaylistsCache()
+        let cachedAlbums = PersistenceStore.loadLikedAlbumsCache()
+        let cachedArtists = PersistenceStore.loadLikedArtistsCache()
+        let savedDownloads = PersistenceStore.loadDownloadedTracks()
+
         self.likedExternalTracks = savedExternalLikes
-        if !savedExternalLikes.isEmpty {
-            self.likedTrackIDs = Set(savedExternalLikes.map { $0.id })
-            self.likedTracks = savedExternalLikes
+        self.downloadedTracks = savedDownloads
+        self.downloadedTrackIDs = Set(savedDownloads.map { $0.baseId })
+        self.playlists = cachedPlaylists
+        self.likedAlbums = cachedAlbums
+        self.likedAlbumIDs = Set(cachedAlbums.map { $0.id })
+        self.likedArtists = cachedArtists
+        self.likedArtistIDs = Set(cachedArtists.map { $0.id })
+
+        var initialSeen = Set<String>()
+        var initialLiked: [YMTrack] = []
+        for t in savedExternalLikes where initialSeen.insert(t.baseId).inserted {
+            initialLiked.append(t)
         }
+        for t in cachedLikedTracks where initialSeen.insert(t.baseId).inserted {
+            initialLiked.append(t)
+        }
+        self.likedTracks = initialLiked
+        self.likedTrackIDs = initialSeen
 
         self.player.onDislikeAITrack = { [weak self] track in
             await self?.dislikeTrack(track, skipIfCurrent: false)
@@ -175,8 +204,10 @@ final class AppState: ObservableObject {
 
     func logout() async {
         player.stopAndClear()
+        likedBackfillTask?.cancel()
         KeychainStore.delete(.yandexOAuthToken)
         PersistenceStore.clearProfile()
+        PersistenceStore.clearLibraryCaches()
         await api.updateToken("")
 
         // Clear WebView OAuth cookies so switching accounts actually prompts for login
@@ -264,13 +295,44 @@ final class AppState: ObservableObject {
             if let loadedTracks = try? await api.tracks(ids: Array(lIds.prefix(300))) {
                 var seen = Set<String>()
                 var merged: [YMTrack] = []
-                for t in localExt where seen.insert(t.id).inserted {
+                for t in localExt where seen.insert(t.baseId).inserted {
                     merged.append(t)
                 }
-                for t in loadedTracks where seen.insert(t.id).inserted {
+                for t in loadedTracks where seen.insert(t.baseId).inserted {
                     merged.append(t)
                 }
                 likedTracks = merged
+                PersistenceStore.saveLikedTracksCache(loadedTracks)
+
+                // Backfill remaining liked tracks beyond 300 in background batches so filter & shuffle cover 100%
+                likedBackfillTask?.cancel()
+                if lIds.count > 300 {
+                    let remainingIds = Array(lIds.dropFirst(300))
+                    likedBackfillTask = Task { [weak self] in
+                        guard let self else { return }
+                        var allYandex = loadedTracks
+                        var seenIds = Set(self.likedTracks.map { $0.baseId })
+                        for start in stride(from: 0, to: remainingIds.count, by: 300) {
+                            if Task.isCancelled { return }
+                            let end = min(start + 300, remainingIds.count)
+                            let batchIds = Array(remainingIds[start..<end])
+                            if let batch = try? await self.api.tracks(ids: batchIds), !batch.isEmpty {
+                                if Task.isCancelled { return }
+                                var appended: [YMTrack] = []
+                                for t in batch where seenIds.insert(t.baseId).inserted {
+                                    appended.append(t)
+                                    allYandex.append(t)
+                                }
+                                if !appended.isEmpty {
+                                    self.likedTracks.append(contentsOf: appended)
+                                }
+                            }
+                        }
+                        if !Task.isCancelled {
+                            PersistenceStore.saveLikedTracksCache(allYandex)
+                        }
+                    }
+                }
             } else if likedTracks.isEmpty && !localExt.isEmpty {
                 likedTracks = localExt
             }
@@ -285,14 +347,17 @@ final class AppState: ObservableObject {
         }
         if let pls {
             playlists = pls
+            PersistenceStore.savePlaylistsCache(pls)
         }
         if let albs {
             likedAlbums = albs
             likedAlbumIDs = Set(albs.map { $0.id })
+            PersistenceStore.saveLikedAlbumsCache(albs)
         }
         if let arts {
             likedArtists = arts
             likedArtistIDs = Set(arts.map { $0.id })
+            PersistenceStore.saveLikedArtistsCache(arts)
         }
         player.refreshRemoteLikeState()
     }
@@ -377,6 +442,102 @@ final class AppState: ObservableObject {
             showToast(error.localizedDescription)
             return false
         }
+    }
+
+    func incrementPlaylistTrackCount(kind: Int64) {
+        if let idx = playlists.firstIndex(where: { $0.kind == kind && $0.ownerUid == profile?.uid }) {
+            let old = playlists[idx]
+            playlists[idx] = YMPlaylist(
+                kind: old.kind,
+                ownerUid: old.ownerUid,
+                title: old.title,
+                trackCount: old.trackCount + 1,
+                coverURL: old.coverURL,
+                ownerName: old.ownerName
+            )
+            PersistenceStore.savePlaylistsCache(playlists)
+        }
+    }
+
+    // MARK: - Permanent Offline Downloads
+
+    func isDownloaded(_ track: YMTrack) -> Bool {
+        downloadedTrackIDs.contains(track.baseId)
+    }
+
+    func isDownloading(_ track: YMTrack) -> Bool {
+        downloadingTrackIDs.contains(track.baseId)
+    }
+
+    func toggleDownload(_ track: YMTrack) async {
+        let key = track.baseId
+        if downloadedTrackIDs.contains(key) {
+            await AudioDiskCache.shared.removeDownload(trackId: track.id)
+            downloadedTrackIDs.remove(key)
+            downloadedTracks.removeAll { $0.baseId == key }
+            PersistenceStore.saveDownloadedTracks(downloadedTracks)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            showToast("Загрузка удалена")
+            return
+        }
+
+        guard !downloadingTrackIDs.contains(key) else { return }
+        downloadingTrackIDs.insert(key)
+        showToast("Скачиваем «\(track.title)»...")
+        defer { downloadingTrackIDs.remove(key) }
+
+        do {
+            try await player.downloadTrackForOffline(track)
+            downloadedTrackIDs.insert(key)
+            downloadedTracks.removeAll { $0.baseId == key }
+            downloadedTracks.insert(track, at: 0)
+            PersistenceStore.saveDownloadedTracks(downloadedTracks)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            showToast("Сохранено на iPhone")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func downloadBatch(_ tracks: [YMTrack], label: String) async {
+        let pending = tracks.filter { $0.available && !isDownloaded($0) && !isDownloading($0) }
+        guard !pending.isEmpty else {
+            showToast("Все доступные треки уже скачаны")
+            return
+        }
+        showToast("Скачиваем \(pending.count) \(YMTimeFormat.plural(pending.count, one: "трек", few: "трека", many: "треков")) из «\(label)»...")
+        var saved = 0
+        for track in pending {
+            let key = track.baseId
+            downloadingTrackIDs.insert(key)
+            do {
+                try await player.downloadTrackForOffline(track)
+                downloadedTrackIDs.insert(key)
+                downloadedTracks.removeAll { $0.baseId == key }
+                downloadedTracks.insert(track, at: 0)
+                saved += 1
+            } catch {
+                // Continue downloading remaining tracks
+            }
+            downloadingTrackIDs.remove(key)
+        }
+        PersistenceStore.saveDownloadedTracks(downloadedTracks)
+        showToast("Скачано \(saved) из \(pending.count)")
+    }
+
+    func clearAllDownloads() async {
+        await AudioDiskCache.shared.clearDownloads()
+        downloadedTrackIDs.removeAll()
+        downloadedTracks.removeAll()
+        PersistenceStore.clearDownloadedTracks()
+    }
+
+    func searchExternalFromUnavailable(_ track: YMTrack) {
+        let query = "\(track.artistNames) \(track.title)".trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return }
+        showFullPlayer = false
+        selectedTab = .search
+        pendingExternalSearchQuery = query
     }
 
     // MARK: - Album & Artist Likes
@@ -561,6 +722,10 @@ final class AppState: ObservableObject {
     }
 
     func dislikeTrack(_ track: YMTrack, skipIfCurrent: Bool = true) async {
+        if track.isExternal {
+            showToast("Дизлайки не поддерживаются для внешних треков")
+            return
+        }
         guard let uid = profile?.uid, uid > 0 else { return }
         let idKey = track.baseId
         let currentlyDisliked = isDisliked(track)
@@ -605,9 +770,9 @@ final class AppState: ObservableObject {
 
     func navigateFromPlayer(to route: AppRoute) {
         showFullPlayer = false
-        selectedTab = .home
+        let targetTab = selectedTab
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
-            self?.pendingRoute = route
+            self?.pendingRouteByTab[targetTab] = route
         }
     }
 

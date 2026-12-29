@@ -7,11 +7,15 @@ struct LibraryView: View {
 
     @State private var path = NavigationPath()
     @State private var filterText = ""
+    @State private var offlineOnly = false
 
     private var filteredTracks: [YMTrack] {
+        let base = offlineOnly
+            ? appState.likedTracks.filter { appState.isDownloaded($0) }
+            : appState.likedTracks
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return appState.likedTracks }
-        return appState.likedTracks.filter {
+        guard !q.isEmpty else { return base }
+        return base.filter {
             $0.title.lowercased().contains(q) || $0.artistNames.lowercased().contains(q)
         }
     }
@@ -33,7 +37,7 @@ struct LibraryView: View {
                                     .foregroundStyle(Theme.foreground)
 
                                 let total = max(appState.likedTrackIDs.count, appState.likedTracks.count)
-                                Text("\(total) треков")
+                                Text("\(total) \(YMTimeFormat.plural(total, one: "трек", few: "трека", many: "треков"))")
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(Theme.foregroundDim)
                             }
@@ -58,6 +62,14 @@ struct LibraryView: View {
                         // Secondary collections strip (compact, 1-tap access)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
+                                secondaryChip(
+                                    title: "Скачано",
+                                    count: appState.downloadedTracks.count,
+                                    icon: "arrow.down.circle.fill"
+                                ) {
+                                    path.append(AppRoute.downloads)
+                                }
+
                                 secondaryChip(
                                     title: "Плейлисты",
                                     count: appState.playlists.count,
@@ -123,31 +135,54 @@ struct LibraryView: View {
                             .disabled(filteredTracks.isEmpty)
                         }
 
-                        // Quick Filter inside Favorites
+                        // Quick Filter inside Favorites + Offline toggle
                         HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.foregroundFaint)
-                            TextField("Поиск по любимым трекам", text: $filterText)
-                                .foregroundStyle(Theme.foreground)
-                                .autocorrectionDisabled()
-                            if !filterText.isEmpty {
-                                Button {
-                                    filterText = ""
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundStyle(Theme.foregroundFaint)
+                            HStack(spacing: 8) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.foregroundFaint)
+                                TextField("Поиск по любимым", text: $filterText)
+                                    .foregroundStyle(Theme.foreground)
+                                    .autocorrectionDisabled()
+                                if !filterText.isEmpty {
+                                    Button {
+                                        filterText = ""
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundStyle(Theme.foregroundFaint)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
+                            .padding(10)
+                            .background(Theme.surface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous)
+                                    .stroke(Theme.line, lineWidth: 0.8)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+
+                            Button {
+                                offlineOnly.toggle()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.down.circle.fill")
+                                        .font(.caption)
+                                    Text("Офлайн")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .foregroundStyle(offlineOnly ? settings.accentForegroundColor : Theme.foregroundDim)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 11)
+                                .background(offlineOnly ? settings.accentColor : Theme.surface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous)
+                                        .stroke(offlineOnly ? Color.clear : Theme.line, lineWidth: 0.8)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .padding(10)
-                        .background(Theme.surface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous)
-                                .stroke(Theme.line, lineWidth: 0.8)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
 
                         // Liked Tracks List
                         if appState.isLoadingLibrary && appState.likedTracks.isEmpty {
@@ -214,6 +249,11 @@ struct LibraryView: View {
                         scrollProxy.scrollTo("libraryTop", anchor: .top)
                     }
                 }
+                .onChange(of: appState.pendingRouteByTab[.library]) { route in
+                    guard let route else { return }
+                    path.append(route)
+                    appState.pendingRouteByTab[.library] = nil
+                }
             }
             .navigationDestination(for: AppRoute.self) { route in
                 switch route {
@@ -221,6 +261,8 @@ struct LibraryView: View {
                     LikedTracksView(path: $path)
                 case .playlists:
                     PlaylistsListView(path: $path)
+                case .downloads:
+                    DownloadsView(path: $path)
                 case .likedAlbums:
                     LikedAlbumsView(path: $path)
                 case .likedArtists:
@@ -414,7 +456,7 @@ struct PlaylistsListView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.foreground)
                         .lineLimit(1)
-                    Text("\(playlist.trackCount) треков")
+                    Text("\(playlist.trackCount) \(YMTimeFormat.plural(Int(playlist.trackCount), one: "трек", few: "трека", many: "треков"))")
                         .font(.caption)
                         .foregroundStyle(Theme.foregroundDim)
                 }
@@ -456,6 +498,166 @@ struct PlaylistsListView: View {
                     Label("Удалить плейлист", systemImage: "trash")
                 }
             }
+        }
+    }
+}
+
+// MARK: - Permanent Offline Downloads View
+
+struct DownloadsView: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var player: AudioPlayerService
+    @EnvironmentObject private var settings: SettingsStore
+    @Binding var path: NavigationPath
+
+    @State private var filterText = ""
+    @State private var totalBytes: UInt64 = 0
+    @State private var showClearConfirm = false
+
+    private var filtered: [YMTrack] {
+        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return appState.downloadedTracks }
+        return appState.downloadedTracks.filter {
+            $0.title.lowercased().contains(q) || $0.artistNames.lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await player.play(tracks: filtered, startIndex: 0) }
+                    } label: {
+                        Label("Слушать", systemImage: "play.fill")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(settings.accentForegroundColor)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(settings.accentColor)
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(filtered.isEmpty)
+
+                    Button {
+                        Task { await player.playShuffled(tracks: filtered) }
+                    } label: {
+                        Label("Перемешать", systemImage: "shuffle")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.foreground)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Theme.surface2)
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(filtered.isEmpty)
+                }
+
+                if !appState.downloadedTracks.isEmpty {
+                    HStack {
+                        let count = appState.downloadedTracks.count
+                        Text("\(count) \(YMTimeFormat.plural(count, one: "трек", few: "трека", many: "треков")) на iPhone")
+                            .font(.caption)
+                            .foregroundStyle(Theme.foregroundDim)
+                        Spacer()
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(totalBytes), countStyle: .file))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(Theme.foregroundFaint)
+                    }
+
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(Theme.foregroundFaint)
+                        TextField("Поиск по скачанным", text: $filterText)
+                            .foregroundStyle(Theme.foreground)
+                            .autocorrectionDisabled()
+                        if !filterText.isEmpty {
+                            Button { filterText = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(Theme.foregroundFaint)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(10)
+                    .background(Theme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+                }
+
+                if filtered.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 40))
+                            .foregroundStyle(Theme.foregroundFaint)
+                        Text(filterText.isEmpty ? "Нет скачанных треков" : "Ничего не найдено")
+                            .font(.headline)
+                            .foregroundStyle(Theme.foreground)
+                        Text("Нажми «...» на любом треке, плейлисте или альбоме и выбери «Скачать на iPhone» - они будут играть без интернета.")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.foregroundDim)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 48)
+                    .padding(.horizontal, 16)
+                } else {
+                    LazyVStack(spacing: 2) {
+                        ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, track in
+                            TrackRowView(
+                                track: track,
+                                onTap: {
+                                    Task { await player.play(tracks: filtered, startIndex: idx) }
+                                },
+                                onOpenArtist: { artist in
+                                    path.append(AppRoute.artist(artist.id, artist.name))
+                                },
+                                onOpenAlbum: { albumId, title in
+                                    path.append(AppRoute.album(albumId, title))
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 28)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Theme.background.ignoresSafeArea())
+        .navigationTitle("Скачано")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !appState.downloadedTracks.isEmpty {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button(role: .destructive) {
+                        showClearConfirm = true
+                    } label: {
+                        Image(systemName: "trash")
+                            .foregroundStyle(Theme.danger)
+                    }
+                }
+            }
+        }
+        .task {
+            totalBytes = await AudioDiskCache.shared.downloadsSizeBytes()
+        }
+        .onChange(of: appState.downloadedTracks.count) { _ in
+            Task { totalBytes = await AudioDiskCache.shared.downloadsSizeBytes() }
+        }
+        .alert("Удалить все загрузки?", isPresented: $showClearConfirm) {
+            Button("Отмена", role: .cancel) {}
+            Button("Удалить", role: .destructive) {
+                Task {
+                    await appState.clearAllDownloads()
+                    totalBytes = 0
+                    appState.showToast("Все загрузки удалены")
+                }
+            }
+        } message: {
+            Text("Все сохранённые офлайн-треки будут удалены с iPhone.")
         }
     }
 }

@@ -17,13 +17,24 @@ struct TrackRowView: View {
         player.currentTrack?.id == track.id
     }
 
+    private var shareURL: URL? {
+        if track.id.hasPrefix("yt:") {
+            return URL(string: "https://youtu.be/\(String(track.id.dropFirst(3)))")
+        }
+        if track.id.hasPrefix("sc:") {
+            let q = YMURLHelper.encodeQueryComponent("\(track.artistNames) \(track.title)")
+            return URL(string: "https://soundcloud.com/search?q=\(q)")
+        }
+        return URL(string: "https://music.yandex.ru/track/\(track.baseId)")
+    }
+
     var body: some View {
-        HStack(spacing: 12) {
-            if let indexLabel {
-                Text(indexLabel)
+        HStack(spacing: 11) {
+            if let num = indexLabel {
+                Text(num)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(isCurrent ? settings.accentColor : Theme.foregroundFaint)
-                    .frame(width: 24, alignment: .trailing)
+                    .frame(width: 24, alignment: .center)
             }
 
             if showArtwork {
@@ -36,20 +47,46 @@ struct TrackRowView: View {
                             .fill(Color.black.opacity(0.45))
                             .frame(width: 46, height: 46)
                         Image(systemName: player.isPlaying ? "waveform" : "pause.fill")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 16, weight: .bold))
                             .foregroundStyle(settings.accentColor)
                     }
                 }
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(track.title)
-                    .font(.subheadline.weight(isCurrent ? .semibold : .medium))
-                    .foregroundStyle(isCurrent ? settings.accentColor : (track.available ? Theme.foreground : Theme.foregroundFaint))
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(track.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(
+                            isCurrent
+                                ? settings.accentColor
+                                : (track.available ? Theme.foreground : Theme.foregroundFaint)
+                        )
+                        .lineLimit(1)
+
+                    if appState.isDownloading(track) {
+                        ProgressView()
+                            .scaleEffect(0.6)
+                            .frame(width: 14, height: 14)
+                            .tint(settings.accentColor)
+                    } else if appState.isDownloaded(track) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.success)
+                    }
+                }
 
                 HStack(spacing: 6) {
-                    if let extLabel = track.externalSourceLabel {
+                    if !track.available && !track.isExternal {
+                        Text("найти SC/YT")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(settings.accentColor)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(settings.accentColor.opacity(0.16))
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .fixedSize()
+                    } else if let extLabel = track.externalSourceLabel {
                         let isYT = track.id.hasPrefix("yt:")
                         Text(extLabel)
                             .font(.system(size: 9, weight: .bold))
@@ -81,22 +118,28 @@ struct TrackRowView: View {
                 }
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 4)
 
             Button {
                 Task { await appState.toggleLike(track) }
             } label: {
                 Image(systemName: appState.isLiked(track) ? "heart.fill" : "heart")
-                    .font(.system(size: 15))
+                    .font(.system(size: 14))
                     .foregroundStyle(appState.isLiked(track) ? settings.accentColor : Theme.foregroundFaint)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 28, height: 32)
             }
             .buttonStyle(.plain)
 
-            Text(track.formattedDuration)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(Theme.foregroundFaint)
-                .frame(minWidth: 34, alignment: .trailing)
+            Menu {
+                trackMenuItems
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.foregroundFaint)
+                    .frame(width: 28, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
         .padding(.vertical, 7)
         .padding(.horizontal, 4)
@@ -104,80 +147,131 @@ struct TrackRowView: View {
         .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture {
-            if isCurrent {
+            if !track.available && !track.isExternal && !appState.isDownloaded(track) {
+                appState.showToast("Трек удален - ищем на SoundCloud и YouTube")
+                appState.searchExternalFromUnavailable(track)
+            } else if isCurrent {
                 player.togglePlayPause()
             } else {
                 onTap()
             }
         }
         .contextMenu {
-            Button {
-                player.playNext(track)
-                appState.showToast("Сыграет следующим")
-            } label: {
-                Label("Играть следующим", systemImage: "text.line.first.and.arrowtriangle.forward")
-            }
+            trackMenuItems
+        }
+    }
 
-            Button {
-                player.addToQueue(track)
-                appState.showToast("Добавлено в очередь")
-            } label: {
-                Label("В конец очереди", systemImage: "text.append")
-            }
+    @ViewBuilder
+    private var trackMenuItems: some View {
+        Button {
+            player.playNext(track)
+            appState.showToast("Сыграет следующим")
+        } label: {
+            Label("Играть следующим", systemImage: "text.line.first.and.arrowtriangle.forward")
+        }
 
+        Button {
+            player.addToQueue(track)
+            appState.showToast("Добавлено в очередь")
+        } label: {
+            Label("В конец очереди", systemImage: "text.append")
+        }
+
+        Button {
+            Task { await appState.toggleLike(track) }
+        } label: {
+            Label(
+                appState.isLiked(track) ? "Убрать из любимого" : "Мне нравится",
+                systemImage: appState.isLiked(track) ? "heart.slash" : "heart"
+            )
+        }
+
+        if track.available || track.isExternal || appState.isDownloaded(track) {
             Button {
-                Task { await appState.toggleLike(track) }
+                Task { await appState.toggleDownload(track) }
             } label: {
+                let isDL = appState.isDownloaded(track)
                 Label(
-                    appState.isLiked(track) ? "Убрать из любимого" : "Мне нравится",
-                    systemImage: appState.isLiked(track) ? "heart.slash" : "heart"
+                    isDL ? "Удалить с iPhone" : "Скачать на iPhone",
+                    systemImage: isDL ? "trash" : "arrow.down.circle"
                 )
             }
+        }
 
-            if let onRemoveFromPlaylist {
-                Button(role: .destructive) {
-                    onRemoveFromPlaylist()
-                } label: {
-                    Label("Убрать из плейлиста", systemImage: "minus.circle")
-                }
+        if !track.available && !track.isExternal {
+            Button {
+                appState.searchExternalFromUnavailable(track)
+            } label: {
+                Label("Найти на SoundCloud / YouTube", systemImage: "globe")
+            }
+        }
+
+        if !track.isExternal {
+            Button {
+                appState.trackForPlaylistSheet = track
+            } label: {
+                Label("Добавить в плейлист", systemImage: "plus.rectangle.on.folder")
             }
 
-            if let onOpenArtist {
-                if track.artists.count > 1 {
-                    Menu {
-                        ForEach(track.artists) { artist in
-                            Button {
-                                onOpenArtist(artist)
-                            } label: {
-                                Text(artist.name)
-                            }
+            Button {
+                Task {
+                    await player.startWave(station: "track:\(track.baseId)", name: "Волна по треку")
+                    appState.showToast("Запущена волна по треку")
+                }
+            } label: {
+                Label("Моя волна по треку", systemImage: "waveform")
+            }
+        }
+
+        if let onRemoveFromPlaylist {
+            Button(role: .destructive) {
+                onRemoveFromPlaylist()
+            } label: {
+                Label("Убрать из плейлиста", systemImage: "minus.circle")
+            }
+        }
+
+        if let onOpenArtist {
+            if track.artists.count > 1 {
+                Menu {
+                    ForEach(track.artists) { artist in
+                        Button {
+                            onOpenArtist(artist)
+                        } label: {
+                            Text(artist.name)
                         }
-                    } label: {
-                        Label("Перейти к артисту", systemImage: "person.circle")
                     }
-                } else if let firstArtist = track.artists.first {
-                    Button {
-                        onOpenArtist(firstArtist)
-                    } label: {
-                        Label("Перейти к артисту", systemImage: "person.circle")
-                    }
+                } label: {
+                    Label("Перейти к артисту", systemImage: "person.circle")
                 }
-            }
-
-            if let albumId = track.albumId, let onOpenAlbum {
+            } else if let firstArtist = track.artists.first {
                 Button {
-                    onOpenAlbum(albumId, track.albumTitle)
+                    onOpenArtist(firstArtist)
                 } label: {
-                    Label("Открыть альбом", systemImage: "square.stack")
+                    Label("Перейти к артисту", systemImage: "person.circle")
                 }
             }
+        }
 
-            if !track.isExternal {
-                Button(role: .destructive) {
-                    Task { await appState.dislikeTrack(track) }
-                } label: {
-                    Label("Не нравится", systemImage: "hand.thumbsdown")
-                }
+        if let albumId = track.albumId, let onOpenAlbum {
+            Button {
+                onOpenAlbum(albumId, track.albumTitle)
+            } label: {
+                Label("Открыть альбом", systemImage: "square.stack")
+            }
+        }
+
+        if let shareURL {
+            ShareLink(item: shareURL) {
+                Label("Поделиться", systemImage: "square.and.arrow.up")
+            }
+        }
+
+        if !track.isExternal {
+            Button(role: .destructive) {
+                Task { await appState.dislikeTrack(track) }
+            } label: {
+                Label("Не нравится", systemImage: "hand.thumbsdown")
             }
         }
     }

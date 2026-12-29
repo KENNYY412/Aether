@@ -26,20 +26,15 @@ struct MiniPlayerBar: View {
                         .frame(width: 40, height: 40)
                         .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
 
-                    HStack(spacing: 5) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(track.title)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.foreground)
                             .lineLimit(1)
-                            .layoutPriority(1)
-
-                        Text("·")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(Theme.foregroundDim)
 
                         Text(track.artistNames)
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.foreground.opacity(0.72))
+                            .font(.caption)
+                            .foregroundStyle(Theme.foreground.opacity(0.68))
                             .lineLimit(1)
                     }
 

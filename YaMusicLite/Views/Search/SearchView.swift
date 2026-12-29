@@ -34,6 +34,7 @@ struct SearchView: View {
     @State private var isSearching = false
     @State private var errorMessage: String?
     @State private var searchTask: Task<Void, Never>?
+    @State private var searchHistory: [String] = UserDefaults.standard.stringArray(forKey: "aether_search_history_v1") ?? []
 
     private var visibleExternalTracks: [YMTrack] {
         switch externalFilter {
@@ -155,6 +156,18 @@ struct SearchView: View {
                             scrollProxy.scrollTo("searchTop", anchor: .top)
                         }
                     }
+                    .onChange(of: appState.pendingRouteByTab[.search]) { route in
+                        guard let route else { return }
+                        path.append(route)
+                        appState.pendingRouteByTab[.search] = nil
+                    }
+                    .onChange(of: appState.pendingExternalSearchQuery) { pending in
+                        guard let pending, !pending.isEmpty else { return }
+                        mode = .external
+                        query = pending
+                        appState.pendingExternalSearchQuery = nil
+                        scheduleDebouncedSearch(for: pending, immediate: true)
+                    }
                 }
             }
             .background(Theme.background.ignoresSafeArea())
@@ -165,6 +178,8 @@ struct SearchView: View {
                     LikedTracksView(path: $path)
                 case .playlists:
                     PlaylistsListView(path: $path)
+                case .downloads:
+                    DownloadsView(path: $path)
                 case .likedAlbums:
                     LikedAlbumsView(path: $path)
                 case .likedArtists:
@@ -314,25 +329,101 @@ struct SearchView: View {
     }
 
     private var emptyQueryView: some View {
-        VStack(spacing: 12) {
-            Image(systemName: mode == .yandex ? "music.quarternote.3" : "globe")
-                .font(.system(size: 40))
-                .foregroundStyle(Theme.foregroundFaint)
-            Text(mode == .yandex ? "Начните вводить запрос" : "Поиск удалённых треков")
-                .font(.headline)
-                .foregroundStyle(Theme.foreground)
-            Text(
-                mode == .yandex
-                    ? "Поиск работает по трекам, альбомам, артистам и плейлистам Яндекс Музыки"
-                    : "Параллельный поиск по SoundCloud и YouTube - находит треки, удалённые из Яндекс Музыки"
-            )
-            .font(.subheadline)
-            .foregroundStyle(Theme.foregroundDim)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 24)
+        VStack(alignment: .leading, spacing: 18) {
+            if !searchHistory.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Недавние запросы")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.foreground)
+                        Spacer()
+                        Button("Очистить") {
+                            clearHistory()
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(settings.accentColor)
+                    }
+
+                    VStack(spacing: 4) {
+                        ForEach(searchHistory, id: \.self) { item in
+                            HStack(spacing: 10) {
+                                Button {
+                                    query = item
+                                    scheduleDebouncedSearch(for: item, immediate: true)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "clock.arrow.circlepath")
+                                            .font(.caption)
+                                            .foregroundStyle(Theme.foregroundFaint)
+                                        Text(item)
+                                            .font(.subheadline)
+                                            .foregroundStyle(Theme.foreground)
+                                            .lineLimit(1)
+                                        Spacer()
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    removeHistoryItem(item)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(Theme.foregroundFaint)
+                                        .frame(width: 28, height: 28)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 10)
+                            .background(Theme.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+                        }
+                    }
+                }
+                .padding(.top, 8)
+            }
+
+            VStack(spacing: 10) {
+                Image(systemName: mode == .yandex ? "music.quarternote.3" : "globe")
+                    .font(.system(size: 36))
+                    .foregroundStyle(Theme.foregroundFaint)
+                Text(mode == .yandex ? "Начни вводить запрос" : "Поиск удалённых треков")
+                    .font(.headline)
+                    .foregroundStyle(Theme.foreground)
+                Text(
+                    mode == .yandex
+                        ? "Поиск по трекам, альбомам, артистам и плейлистам"
+                        : "Параллельный поиск по SoundCloud и YouTube"
+                )
+                .font(.subheadline)
+                .foregroundStyle(Theme.foregroundDim)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, searchHistory.isEmpty ? 52 : 16)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 56)
+    }
+
+    private func recordHistory(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return }
+        var updated = searchHistory.filter { $0.caseInsensitiveCompare(trimmed) != .orderedSame }
+        updated.insert(trimmed, at: 0)
+        searchHistory = Array(updated.prefix(12))
+        UserDefaults.standard.set(searchHistory, forKey: "aether_search_history_v1")
+    }
+
+    private func removeHistoryItem(_ item: String) {
+        searchHistory.removeAll { $0 == item }
+        UserDefaults.standard.set(searchHistory, forKey: "aether_search_history_v1")
+    }
+
+    private func clearHistory() {
+        searchHistory = []
+        UserDefaults.standard.removeObject(forKey: "aether_search_history_v1")
     }
 
     @ViewBuilder
@@ -557,6 +648,7 @@ struct SearchView: View {
                 guard !Task.isCancelled else { return }
                 externalBundle = bundle
                 isSearching = false
+                if !bundle.isEmpty { recordHistory(trimmed) }
                 return
             }
 
@@ -568,6 +660,7 @@ struct SearchView: View {
                 result = res
                 suggestions = sugg ?? []
                 isSearching = false
+                if !res.isEmpty { recordHistory(trimmed) }
             } catch {
                 guard !Task.isCancelled else { return }
                 isSearching = false

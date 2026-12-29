@@ -86,42 +86,64 @@ struct AddToPlaylistSheetView: View {
     let track: YMTrack
 
     @State private var isAddingToKind: Int64?
+    @State private var showCreateAlert = false
+    @State private var newPlaylistTitle = ""
 
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    Button {
+                        newPlaylistTitle = ""
+                        showCreateAlert = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(appState.settings.accentColor)
+                            Text("Создать новый плейлист")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.foreground)
+                        }
+                    }
+                    .listRowBackground(Theme.surface)
+                }
+
                 if appState.playlists.isEmpty {
-                    Text("У вас пока нет плейлистов")
+                    Text("У тебя пока нет плейлистов")
                         .foregroundStyle(Theme.foregroundDim)
                         .listRowBackground(Theme.surface)
                 } else {
-                    ForEach(appState.playlists) { playlist in
-                        Button {
-                            Task { await addTrack(to: playlist) }
-                        } label: {
-                            HStack(spacing: 12) {
-                                CachedAsyncImage(urlString: playlist.coverURL, cornerRadius: 8, placeholderIcon: "music.note.list")
-                                    .frame(width: 44, height: 44)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(playlist.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(Theme.foreground)
-                                        .lineLimit(1)
-                                    Text("\(playlist.trackCount) треков")
-                                        .font(.caption)
-                                        .foregroundStyle(Theme.foregroundDim)
-                                }
-                                Spacer()
-                                if isAddingToKind == playlist.kind {
-                                    ProgressView().tint(appState.settings.accentColor)
-                                } else {
-                                    Image(systemName: "plus.circle")
-                                        .foregroundStyle(appState.settings.accentColor)
+                    Section("Твои плейлисты") {
+                        ForEach(appState.playlists) { playlist in
+                            Button {
+                                Task { await addTrack(to: playlist) }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    CachedAsyncImage(urlString: playlist.coverURL, cornerRadius: 8, placeholderIcon: "music.note.list")
+                                        .frame(width: 44, height: 44)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(playlist.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(Theme.foreground)
+                                            .lineLimit(1)
+                                        let c = Int(playlist.trackCount)
+                                        Text("\(c) \(YMTimeFormat.plural(c, one: "трек", few: "трека", many: "треков"))")
+                                            .font(.caption)
+                                            .foregroundStyle(Theme.foregroundDim)
+                                    }
+                                    Spacer()
+                                    if isAddingToKind == playlist.kind {
+                                        ProgressView().tint(appState.settings.accentColor)
+                                    } else {
+                                        Image(systemName: "plus.circle")
+                                            .foregroundStyle(appState.settings.accentColor)
+                                    }
                                 }
                             }
+                            .disabled(isAddingToKind != nil)
+                            .listRowBackground(Theme.surface)
                         }
-                        .disabled(isAddingToKind != nil)
-                        .listRowBackground(Theme.surface)
                     }
                 }
             }
@@ -132,6 +154,18 @@ struct AddToPlaylistSheetView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть") { dismiss() }
+                }
+            }
+            .alert("Новый плейлист", isPresented: $showCreateAlert) {
+                TextField("Название плейлиста", text: $newPlaylistTitle)
+                Button("Отмена", role: .cancel) {}
+                Button("Создать и добавить") {
+                    let name = newPlaylistTitle
+                    Task {
+                        if let created = await appState.createPlaylist(title: name) {
+                            await addTrack(to: created)
+                        }
+                    }
                 }
             }
         }
@@ -150,6 +184,7 @@ struct AddToPlaylistSheetView: View {
                 trackId: track.baseId,
                 albumId: track.albumId
             )
+            appState.incrementPlaylistTrackCount(kind: playlist.kind)
             appState.showToast("Добавлено в «\(playlist.title)»")
             dismiss()
         } catch {

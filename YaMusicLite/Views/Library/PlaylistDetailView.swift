@@ -11,8 +11,17 @@ struct PlaylistDetailView: View {
 
     @State private var displayTitle: String
     @State private var tracks: [YMTrack] = []
+    @State private var filterText = ""
     @State private var isLoading = true
     @State private var errorMessage: String?
+
+    private var filteredTracks: [YMTrack] {
+        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return tracks }
+        return tracks.filter {
+            $0.title.lowercased().contains(q) || $0.artistNames.lowercased().contains(q)
+        }
+    }
 
     @State private var showRenameAlert = false
     @State private var renameInput = ""
@@ -47,7 +56,8 @@ struct PlaylistDetailView: View {
                         .foregroundStyle(Theme.foreground)
                         .multilineTextAlignment(.center)
 
-                    Text("\(tracks.isEmpty ? Int(playlist.trackCount) : tracks.count) треков")
+                    let count = tracks.isEmpty ? Int(playlist.trackCount) : tracks.count
+                    Text("\(count) \(YMTimeFormat.plural(count, one: "трек", few: "трека", many: "треков"))")
                         .font(.subheadline)
                         .foregroundStyle(Theme.foregroundDim)
 
@@ -98,12 +108,32 @@ struct PlaylistDetailView: View {
                         .foregroundStyle(Theme.foregroundDim)
                         .padding(.top, 24)
                 } else {
+                    if tracks.count > 5 {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundStyle(Theme.foregroundFaint)
+                            TextField("Поиск по плейлисту", text: $filterText)
+                                .foregroundStyle(Theme.foreground)
+                                .autocorrectionDisabled()
+                            if !filterText.isEmpty {
+                                Button { filterText = "" } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(Theme.foregroundFaint)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(10)
+                        .background(Theme.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+                    }
+
                     LazyVStack(spacing: 2) {
-                        ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
+                        ForEach(Array(filteredTracks.enumerated()), id: \.offset) { idx, track in
                             TrackRowView(
                                 track: track,
                                 onTap: {
-                                    Task { await player.play(tracks: tracks, startIndex: idx) }
+                                    Task { await player.play(tracks: filteredTracks, startIndex: idx) }
                                 },
                                 onOpenArtist: { artist in
                                     path.append(AppRoute.artist(artist.id, artist.name))
@@ -112,10 +142,12 @@ struct PlaylistDetailView: View {
                                     path.append(AppRoute.album(albumId, title))
                                 },
                                 onRemoveFromPlaylist: isOwned ? {
-                                    Task {
-                                        let ok = await appState.removeTrackFromPlaylist(playlist, at: idx)
-                                        if ok && idx < tracks.count {
-                                            tracks.remove(at: idx)
+                                    if let origIdx = tracks.firstIndex(where: { $0.id == track.id }) {
+                                        Task {
+                                            let ok = await appState.removeTrackFromPlaylist(playlist, at: origIdx)
+                                            if ok && origIdx < tracks.count {
+                                                tracks.remove(at: origIdx)
+                                            }
                                         }
                                     }
                                 } : nil
@@ -133,6 +165,14 @@ struct PlaylistDetailView: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
+                    if !tracks.isEmpty {
+                        Button {
+                            Task { await appState.downloadBatch(tracks, label: displayTitle) }
+                        } label: {
+                            Label("Скачать плейлист на iPhone", systemImage: "arrow.down.circle")
+                        }
+                    }
+
                     let isHidden = settings.isPlaylistHidden(playlist)
                     Button {
                         settings.toggleHidePlaylist(playlist)

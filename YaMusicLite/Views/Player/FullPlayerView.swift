@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import UIKit
 
@@ -21,6 +22,7 @@ struct FullPlayerView: View {
     @State private var showAddPlaylistSheet = false
     @State private var showTrackInfoSheet = false
     @State private var showCoverViewer = false
+    @State private var artworkDragOffset: CGFloat = 0
 
     @State private var inlineLyrics: YMLyrics?
     @State private var isScrolledToTop: Bool = true
@@ -192,15 +194,39 @@ struct FullPlayerView: View {
 
             Spacer(minLength: 10)
 
-            // Artwork (tap to view full-screen)
+            // Artwork (tap to view full-screen, swipe left/right to switch tracks)
             CachedAsyncImage(urlString: track.coverURLLarge ?? track.coverURL, cornerRadius: 20)
                 .frame(width: artworkSize, height: artworkSize)
                 .shadow(color: .black.opacity(0.6), radius: 28, y: 14)
+                .offset(x: artworkDragOffset)
                 .onTapGesture {
                     if (track.coverURLLarge ?? track.coverURL) != nil {
                         showCoverViewer = true
                     }
                 }
+                .gesture(
+                    DragGesture(minimumDistance: 22)
+                        .onChanged { value in
+                            guard abs(value.translation.width) > abs(value.translation.height) * 1.25 else { return }
+                            artworkDragOffset = max(-72, min(72, value.translation.width * 0.45))
+                        }
+                        .onEnded { value in
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            let predicted = value.predictedEndTranslation.width
+                            if abs(dx) > abs(dy) * 1.25 && (abs(dx) > 54 || abs(predicted) > 110) {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                if dx < 0 {
+                                    Task { await player.next(autoFinished: false) }
+                                } else {
+                                    Task { await player.previous(forceTrackSwitch: true) }
+                                }
+                            }
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                artworkDragOffset = 0
+                            }
+                        }
+                )
 
             Spacer(minLength: 18)
 
@@ -256,19 +282,9 @@ struct FullPlayerView: View {
                     Task { await appState.toggleLike(track) }
                 } label: {
                     Image(systemName: appState.isLiked(track) ? "heart.fill" : "heart")
-                        .font(.system(size: 20))
-                        .foregroundStyle(appState.isLiked(track) ? settings.accentColor : Color.white.opacity(0.75))
-                        .frame(width: 38, height: 38)
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    Task { await appState.dislikeTrack(track) }
-                } label: {
-                    Image(systemName: appState.isDisliked(track) ? "hand.thumbsdown.fill" : "hand.thumbsdown")
-                        .font(.system(size: 19))
-                        .foregroundStyle(appState.isDisliked(track) ? Theme.danger : Color.white.opacity(0.65))
-                        .frame(width: 38, height: 38)
+                        .font(.system(size: 22))
+                        .foregroundStyle(appState.isLiked(track) ? settings.accentColor : Color.white.opacity(0.78))
+                        .frame(width: 42, height: 42)
                 }
                 .buttonStyle(.plain)
             }
@@ -366,10 +382,22 @@ struct FullPlayerView: View {
             .padding(.horizontal, 24)
             .padding(.top, 20)
 
-            Spacer(minLength: 14)
+            Spacer(minLength: 10)
 
-            // Subtle scroll-up hint pill at the very bottom edge
-            VStack(spacing: 4) {
+            // Native AirPlay / Audio output picker + subtle scroll-up hint pill
+            VStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    AirPlayRoutePickerView(activeTintColor: UIColor(settings.accentColor))
+                        .frame(width: 30, height: 30)
+                    Text("Вывод звука")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.55))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .background(Color.white.opacity(0.07))
+                .clipShape(Capsule())
+
                 Capsule()
                     .fill(Color.white.opacity(0.24))
                     .frame(width: 34, height: 4)
@@ -449,7 +477,7 @@ struct FullPlayerView: View {
 
             Spacer()
 
-            // Mashiro "..." track action menu (Screenshot #6)
+            // "..." track action menu (cleanly hides Yandex-only items for SC/YT tracks)
             Menu {
                 Button {
                     Task { await appState.toggleLike(track) }
@@ -460,54 +488,56 @@ struct FullPlayerView: View {
                     )
                 }
 
-                Button {
-                    Task {
-                        await player.startWave(
-                            station: "track:\(track.baseId)",
-                            name: "Волна по треку"
-                        )
-                        appState.showToast("Запущена волна по треку")
-                    }
-                } label: {
-                    Label("Моя волна по треку", systemImage: "waveform")
-                }
-
-                if track.artists.count > 1 {
-                    Menu {
-                        ForEach(track.artists) { artist in
-                            Button {
-                                Task {
-                                    await player.startWave(
-                                        station: "artist:\(artist.id)",
-                                        name: "Волна: \(artist.name)"
-                                    )
-                                    appState.showToast("Волна по артисту \(artist.name)")
-                                }
-                            } label: {
-                                Text(artist.name)
-                            }
-                        }
-                    } label: {
-                        Label("Волна по артисту", systemImage: "waveform.path")
-                    }
-                } else if let firstArtist = track.artists.first {
+                if !track.isExternal {
                     Button {
                         Task {
                             await player.startWave(
-                                station: "artist:\(firstArtist.id)",
-                                name: "Волна: \(firstArtist.name)"
+                                station: "track:\(track.baseId)",
+                                name: "Волна по треку"
                             )
-                            appState.showToast("Волна по артисту \(firstArtist.name)")
+                            appState.showToast("Запущена волна по треку")
                         }
                     } label: {
-                        Label("Волна по артисту (\(firstArtist.name))", systemImage: "waveform.path")
+                        Label("Моя волна по треку", systemImage: "waveform")
                     }
-                }
 
-                Button {
-                    showSimilarSheet = true
-                } label: {
-                    Label("Похожие треки", systemImage: "sparkles")
+                    if track.artists.count > 1 {
+                        Menu {
+                            ForEach(track.artists) { artist in
+                                Button {
+                                    Task {
+                                        await player.startWave(
+                                            station: "artist:\(artist.id)",
+                                            name: "Волна: \(artist.name)"
+                                        )
+                                        appState.showToast("Волна по артисту \(artist.name)")
+                                    }
+                                } label: {
+                                    Text(artist.name)
+                                }
+                            }
+                        } label: {
+                            Label("Волна по артисту", systemImage: "waveform.path")
+                        }
+                    } else if let firstArtist = track.artists.first {
+                        Button {
+                            Task {
+                                await player.startWave(
+                                    station: "artist:\(firstArtist.id)",
+                                    name: "Волна: \(firstArtist.name)"
+                                )
+                                appState.showToast("Волна по артисту \(firstArtist.name)")
+                            }
+                        } label: {
+                            Label("Волна по артисту (\(firstArtist.name))", systemImage: "waveform.path")
+                        }
+                    }
+
+                    Button {
+                        showSimilarSheet = true
+                    } label: {
+                        Label("Похожие треки", systemImage: "sparkles")
+                    }
                 }
 
                 Divider()
@@ -526,24 +556,27 @@ struct FullPlayerView: View {
                     Label("Добавить в конец очереди", systemImage: "text.append")
                 }
 
-                Button {
-                    showAddPlaylistSheet = true
-                } label: {
-                    Label("Добавить в плейлист", systemImage: "plus.rectangle.on.folder")
+                if !track.isExternal {
+                    Button {
+                        showAddPlaylistSheet = true
+                    } label: {
+                        Label("Добавить в плейлист", systemImage: "plus.rectangle.on.folder")
+                    }
                 }
 
                 Divider()
 
                 Button {
-                    Task {
-                        let ok = await player.downloadTrackToCache(track)
-                        appState.showToast(ok ? "Трек сохраняется в офлайн-кеш" : "Не удалось сохранить трек")
-                    }
+                    Task { await appState.toggleDownload(track) }
                 } label: {
-                    Label("Сохранить в кеш", systemImage: "arrow.down.circle")
+                    let isDL = appState.isDownloaded(track)
+                    Label(
+                        isDL ? "Удалить с iPhone" : "Скачать на iPhone",
+                        systemImage: isDL ? "trash" : "arrow.down.circle"
+                    )
                 }
 
-                if let shareURL = URL(string: "https://music.yandex.ru/track/\(track.baseId)") {
+                if let shareURL = shareURLForTrack(track) {
                     ShareLink(item: shareURL) {
                         Label("Поделиться", systemImage: "square.and.arrow.up")
                     }
@@ -633,12 +666,14 @@ struct FullPlayerView: View {
                     Label("О треке", systemImage: "info.circle")
                 }
 
-                Divider()
+                if !track.isExternal {
+                    Divider()
 
-                Button(role: .destructive) {
-                    Task { await appState.dislikeTrack(track) }
-                } label: {
-                    Label("Не нравится", systemImage: "hand.thumbsdown")
+                    Button(role: .destructive) {
+                        Task { await appState.dislikeTrack(track) }
+                    } label: {
+                        Label("Не нравится", systemImage: "hand.thumbsdown")
+                    }
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -648,6 +683,17 @@ struct FullPlayerView: View {
             }
         }
         .padding(.horizontal, 18)
+    }
+
+    private func shareURLForTrack(_ track: YMTrack) -> URL? {
+        if track.id.hasPrefix("yt:") {
+            return URL(string: "https://youtu.be/\(String(track.id.dropFirst(3)))")
+        }
+        if track.id.hasPrefix("sc:") {
+            let q = YMURLHelper.encodeQueryComponent("\(track.artistNames) \(track.title)")
+            return URL(string: "https://soundcloud.com/search?q=\(q)")
+        }
+        return URL(string: "https://music.yandex.ru/track/\(track.baseId)")
     }
 
     // MARK: - Below-the-fold Tray (Hidden just below screen edge, like Screenshot #4)
@@ -921,5 +967,22 @@ private struct InlineMiniLyricsCard: View {
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct AirPlayRoutePickerView: UIViewRepresentable {
+    let activeTintColor: UIColor
+
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = UIColor.white.withAlphaComponent(0.78)
+        picker.activeTintColor = activeTintColor
+        picker.prioritizesVideoDevices = false
+        picker.backgroundColor = .clear
+        return picker
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
+        uiView.activeTintColor = activeTintColor
     }
 }

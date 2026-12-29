@@ -53,6 +53,8 @@ struct HomeView: View {
                     LikedTracksView(path: $path)
                 case .playlists:
                     PlaylistsListView(path: $path)
+                case .downloads:
+                    DownloadsView(path: $path)
                 case .likedAlbums:
                     LikedAlbumsView(path: $path)
                 case .likedArtists:
@@ -78,10 +80,10 @@ struct HomeView: View {
                 HomeCustomizeSheet()
                     .environmentObject(settings)
             }
-            .onChange(of: appState.pendingRoute) { route in
+            .onChange(of: appState.pendingRouteByTab[.home]) { route in
                 guard let route else { return }
                 path.append(route)
-                appState.pendingRoute = nil
+                appState.pendingRouteByTab[.home] = nil
             }
         }
     }
@@ -100,7 +102,7 @@ struct HomeView: View {
                 Button {
                     showCustomizeSheet = true
                 } label: {
-                    Image(systemName: "slider.horizontal.3")
+                    Image(systemName: "square.grid.2x2")
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(Theme.foregroundDim)
                         .frame(width: 36, height: 36)
@@ -338,6 +340,7 @@ struct HomeView: View {
                         Spacer(minLength: 4)
                     }
                     .padding(6)
+                    .frame(height: 56)
                     .background(Theme.surface)
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -353,11 +356,13 @@ struct HomeView: View {
     // MARK: - 3. Editorial Carousel ("Для тебя")
 
     private var wheelSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let nonWave = appState.wheelItems.filter { $0.kind != "wave" }
+        let itemsToShow = nonWave.isEmpty ? appState.wheelItems : nonWave
+        return VStack(alignment: .leading, spacing: 12) {
             SectionHeaderView(title: "Для тебя")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 14) {
-                    ForEach(appState.wheelItems) { item in
+                    ForEach(itemsToShow) { item in
                         Button {
                             handleWheelTap(item)
                         } label: {

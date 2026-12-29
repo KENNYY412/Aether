@@ -5,6 +5,7 @@ struct AuthView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var settings: SettingsStore
     @State private var showOAuthSheet = false
+    @State private var showManualToken = false
     @State private var manualToken = ""
     @State private var isSubmitting = false
 
@@ -68,66 +69,61 @@ struct AuthView: View {
                 )
                 .clipShape(RoundedRectangle(cornerRadius: Theme.radiusLarge, style: .continuous))
 
-                // Divider
-                HStack(spacing: 12) {
-                    Rectangle().fill(Theme.line).frame(height: 1)
-                    Text("или вручную")
-                        .font(.caption)
-                        .foregroundStyle(Theme.foregroundFaint)
-                    Rectangle().fill(Theme.line).frame(height: 1)
-                }
-
-                // Manual Token Fallback Card
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Вставить OAuth-токен вручную")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Theme.foreground)
-
-                    HStack(spacing: 8) {
-                        SecureField("y0_AgAAAA...", text: $manualToken)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .font(.callout.monospaced())
-                            .foregroundStyle(Theme.foreground)
-                            .padding(12)
-                            .background(Theme.surface2)
-                            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
-
-                        Button {
-                            if let clip = UIPasteboard.general.string {
-                                manualToken = clip.trimmingCharacters(in: .whitespacesAndNewlines)
-                            }
-                        } label: {
-                            Image(systemName: "doc.on.clipboard")
-                                .font(.body)
+                // Collapsible Manual Token Fallback
+                DisclosureGroup(isExpanded: $showManualToken) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 8) {
+                            SecureField("y0_AgAAAA...", text: $manualToken)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(.callout.monospaced())
                                 .foregroundStyle(Theme.foreground)
-                                .frame(width: 44, height: 44)
+                                .padding(12)
                                 .background(Theme.surface2)
                                 .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
-                        }
-                    }
 
-                    Button {
-                        Task { await submit(token: manualToken) }
-                    } label: {
-                        HStack {
-                            if isSubmitting {
-                                ProgressView()
-                                    .tint(Theme.foreground)
-                            } else {
-                                Text("Войти по токену")
-                                    .font(.subheadline.weight(.semibold))
+                            Button {
+                                if let clip = UIPasteboard.general.string {
+                                    manualToken = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+                                }
+                            } label: {
+                                Image(systemName: "doc.on.clipboard")
+                                    .font(.body)
+                                    .foregroundStyle(Theme.foreground)
+                                    .frame(width: 44, height: 44)
+                                    .background(Theme.surface2)
+                                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
                             }
                         }
-                        .foregroundStyle(Theme.foreground)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(Theme.elevated)
-                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+
+                        Button {
+                            Task { await submit(token: manualToken) }
+                        } label: {
+                            HStack {
+                                if isSubmitting {
+                                    ProgressView()
+                                        .tint(Theme.foreground)
+                                } else {
+                                    Text("Войти по токену")
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                            }
+                            .foregroundStyle(Theme.foreground)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Theme.elevated)
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+                        }
+                        .disabled(manualToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmitting)
                     }
-                    .disabled(manualToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmitting)
+                    .padding(.top, 12)
+                } label: {
+                    Text("Войти по токену вручную")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.foregroundDim)
                 }
-                .padding(18)
+                .tint(settings.accentColor)
+                .padding(16)
                 .background(Theme.surface)
                 .overlay(
                     RoundedRectangle(cornerRadius: Theme.radiusLarge, style: .continuous)

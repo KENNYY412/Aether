@@ -40,6 +40,26 @@ enum PersistenceStore {
         baseDirectory.appendingPathComponent("liked_external_tracks.json")
     }
 
+    private static var likedTracksCacheURL: URL {
+        baseDirectory.appendingPathComponent("liked_tracks_cache.json")
+    }
+
+    private static var playlistsCacheURL: URL {
+        baseDirectory.appendingPathComponent("playlists_cache.json")
+    }
+
+    private static var likedAlbumsCacheURL: URL {
+        baseDirectory.appendingPathComponent("liked_albums_cache.json")
+    }
+
+    private static var likedArtistsCacheURL: URL {
+        baseDirectory.appendingPathComponent("liked_artists_cache.json")
+    }
+
+    private static var downloadedTracksURL: URL {
+        baseDirectory.appendingPathComponent("downloaded_tracks.json")
+    }
+
     static func saveSession(_ session: PersistedPlaybackSession) {
         let url = sessionURL
         ioQueue.async {
@@ -142,6 +162,111 @@ enum PersistenceStore {
 
     static func clearLikedExternalTracks() {
         let url = likedExternalURL
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    // MARK: - Offline Library Snapshots
+
+    static func saveLikedTracksCache(_ tracks: [YMTrack]) {
+        let url = likedTracksCacheURL
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(tracks) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    static func loadLikedTracksCache() -> [YMTrack] {
+        guard let data = try? Data(contentsOf: likedTracksCacheURL),
+              let tracks = try? JSONDecoder().decode([YMTrack].self, from: data) else {
+            return []
+        }
+        return tracks
+    }
+
+    static func savePlaylistsCache(_ playlists: [YMPlaylist]) {
+        let url = playlistsCacheURL
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(playlists) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    static func loadPlaylistsCache() -> [YMPlaylist] {
+        guard let data = try? Data(contentsOf: playlistsCacheURL),
+              let items = try? JSONDecoder().decode([YMPlaylist].self, from: data) else {
+            return []
+        }
+        return items
+    }
+
+    static func saveLikedAlbumsCache(_ albums: [YMAlbumBrief]) {
+        let url = likedAlbumsCacheURL
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(albums) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    static func loadLikedAlbumsCache() -> [YMAlbumBrief] {
+        guard let data = try? Data(contentsOf: likedAlbumsCacheURL),
+              let items = try? JSONDecoder().decode([YMAlbumBrief].self, from: data) else {
+            return []
+        }
+        return items
+    }
+
+    static func saveLikedArtistsCache(_ artists: [YMArtist]) {
+        let url = likedArtistsCacheURL
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(artists) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    static func loadLikedArtistsCache() -> [YMArtist] {
+        guard let data = try? Data(contentsOf: likedArtistsCacheURL),
+              let items = try? JSONDecoder().decode([YMArtist].self, from: data) else {
+            return []
+        }
+        return items
+    }
+
+    static func clearLibraryCaches() {
+        let urls = [likedTracksCacheURL, playlistsCacheURL, likedAlbumsCacheURL, likedArtistsCacheURL]
+        ioQueue.async {
+            for url in urls {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
+    // MARK: - Permanent Downloaded Tracks Metadata
+
+    static func saveDownloadedTracks(_ tracks: [YMTrack]) {
+        let url = downloadedTracksURL
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(tracks) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    static func loadDownloadedTracks() -> [YMTrack] {
+        guard let data = try? Data(contentsOf: downloadedTracksURL),
+              let items = try? JSONDecoder().decode([YMTrack].self, from: data) else {
+            return []
+        }
+        return items
+    }
+
+    static func clearDownloadedTracks() {
+        let url = downloadedTracksURL
         ioQueue.async {
             try? FileManager.default.removeItem(at: url)
         }

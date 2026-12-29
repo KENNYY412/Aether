@@ -113,51 +113,56 @@ struct StatsView: View {
                             let maxPlays = max(1, topTracks.first?.plays ?? 1)
                             VStack(spacing: 8) {
                                 ForEach(Array(topTracks.enumerated()), id: \.element.id) { idx, item in
-                                    HStack(spacing: 12) {
-                                        Text("\(idx + 1)")
-                                            .font(.caption.bold().monospacedDigit())
-                                            .foregroundStyle(idx < 3 ? settings.accentColor : Theme.foregroundFaint)
-                                            .frame(width: 22)
+                                    Button {
+                                        Task { await playTopTrack(item) }
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            Text("\(idx + 1)")
+                                                .font(.caption.bold().monospacedDigit())
+                                                .foregroundStyle(idx < 3 ? settings.accentColor : Theme.foregroundFaint)
+                                                .frame(width: 22)
 
-                                        CachedAsyncImage(urlString: item.coverURL, cornerRadius: 8)
-                                            .frame(width: 44, height: 44)
+                                            CachedAsyncImage(urlString: item.coverURL, cornerRadius: 8)
+                                                .frame(width: 44, height: 44)
 
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(item.title)
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(Theme.foreground)
-                                                .lineLimit(1)
-                                            Text(item.artistNames)
-                                                .font(.caption)
-                                                .foregroundStyle(Theme.foregroundDim)
-                                                .lineLimit(1)
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(item.title)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(Theme.foreground)
+                                                    .lineLimit(1)
+                                                Text(item.artistNames)
+                                                    .font(.caption)
+                                                    .foregroundStyle(Theme.foregroundDim)
+                                                    .lineLimit(1)
 
-                                            GeometryReader { geo in
-                                                let ratio = CGFloat(item.plays) / CGFloat(maxPlays)
-                                                ZStack(alignment: .leading) {
-                                                    Capsule().fill(Color.white.opacity(0.08))
-                                                    Capsule()
-                                                        .fill(settings.accentColor.opacity(0.85))
-                                                        .frame(width: max(6, geo.size.width * ratio))
+                                                GeometryReader { geo in
+                                                    let ratio = CGFloat(item.plays) / CGFloat(maxPlays)
+                                                    ZStack(alignment: .leading) {
+                                                        Capsule().fill(Color.white.opacity(0.08))
+                                                        Capsule()
+                                                            .fill(settings.accentColor.opacity(0.85))
+                                                            .frame(width: max(6, geo.size.width * ratio))
+                                                    }
                                                 }
+                                                .frame(height: 3.5)
                                             }
-                                            .frame(height: 3.5)
-                                        }
 
-                                        Spacer(minLength: 6)
+                                            Spacer(minLength: 6)
 
-                                        VStack(alignment: .trailing, spacing: 2) {
-                                            Text("\(item.plays)×")
-                                                .font(.subheadline.bold().monospacedDigit())
-                                                .foregroundStyle(Theme.foreground)
-                                            Text(formattedDuration(item.totalSeconds))
-                                                .font(.caption2.monospacedDigit())
-                                                .foregroundStyle(Theme.foregroundFaint)
+                                            VStack(alignment: .trailing, spacing: 2) {
+                                                Text("\(item.plays)×")
+                                                    .font(.subheadline.bold().monospacedDigit())
+                                                    .foregroundStyle(Theme.foreground)
+                                                Text(formattedDuration(item.totalSeconds))
+                                                    .font(.caption2.monospacedDigit())
+                                                    .foregroundStyle(Theme.foregroundFaint)
+                                            }
                                         }
+                                        .padding(10)
+                                        .background(Theme.surface)
+                                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
                                     }
-                                    .padding(10)
-                                    .background(Theme.surface)
-                                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                                    .buttonStyle(.plain)
                                 }
                             }
                         }
@@ -229,5 +234,34 @@ struct StatsView: View {
             return "\(totalMinutes) мин"
         }
         return "\(Int(seconds)) сек"
+    }
+
+    private func playTopTrack(_ stat: TrackPlayStat) async {
+        if let local = appState.likedTracks.first(where: { $0.baseId == stat.id || $0.id == stat.id })
+            ?? appState.downloadedTracks.first(where: { $0.baseId == stat.id || $0.id == stat.id }) {
+            await appState.player.play(tracks: [local], startIndex: 0)
+            return
+        }
+        if stat.id.hasPrefix("sc:") || stat.id.hasPrefix("yt:") {
+            let prefix = stat.id.hasPrefix("yt:") ? "ext_yt:" : "ext_sc:"
+            let rebuilt = YMTrack(
+                id: stat.id,
+                title: stat.title,
+                artists: [YMArtist(id: "\(prefix)\(stat.artistNames.lowercased())", name: stat.artistNames, coverURL: nil)],
+                albumId: nil,
+                albumTitle: stat.id.hasPrefix("yt:") ? "YouTube" : "SoundCloud",
+                coverURL: stat.coverURL,
+                coverURLLarge: stat.coverURL,
+                durationMs: nil,
+                available: true
+            )
+            await appState.player.play(tracks: [rebuilt], startIndex: 0)
+            return
+        }
+        if let fetched = try? await appState.api.tracks(ids: [stat.id]), let first = fetched.first {
+            await appState.player.play(tracks: [first], startIndex: 0)
+        } else {
+            appState.showToast("Не удалось загрузить трек")
+        }
     }
 }

@@ -9,7 +9,9 @@ struct SettingsView: View {
     @State private var geniusTokenInput = ""
     @State private var audioCacheBytes: UInt64 = 0
     @State private var imageCacheBytes: UInt64 = 0
+    @State private var downloadsBytes: UInt64 = 0
     @State private var showLogoutConfirm = false
+    @State private var showClearDownloadsConfirm = false
     @State private var showCustomizeHome = false
     @State private var isClearingCache = false
 
@@ -47,7 +49,6 @@ struct SettingsView: View {
                         }
                     }
                     .padding(.vertical, 4)
-                    .id("settingsTop")
                     .listRowBackground(Theme.surface)
 
                     Button(role: .destructive) {
@@ -146,13 +147,13 @@ struct SettingsView: View {
                     .listRowBackground(Theme.surface)
                 }
 
-                // Mashiro Features (Censor Bypass & AI Filter)
+                // Smart Audio Features (Censor Bypass & AI Filter)
                 Section {
                     Toggle(isOn: $settings.censorBypassEnabled) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Обход цензуры")
                                 .foregroundStyle(Theme.foreground)
-                            Text("Подмена зацензуренных треков по базе FckCensorData")
+                            Text("Автоматически включать версии без цензуры, если доступны")
                                 .font(.caption)
                                 .foregroundStyle(Theme.foregroundDim)
                         }
@@ -160,7 +161,7 @@ struct SettingsView: View {
                     .tint(settings.accentColor)
                     .listRowBackground(Theme.surface)
 
-                    Picker("Фильтр AI-треков (slopless.art)", selection: $settings.aiTrackAction) {
+                    Picker("Фильтр ИИ-треков", selection: $settings.aiTrackAction) {
                         ForEach(YMAITrackAction.allCases) { action in
                             Text(action.title).tag(action)
                         }
@@ -168,11 +169,11 @@ struct SettingsView: View {
                     .foregroundStyle(Theme.foreground)
                     .listRowBackground(Theme.surface)
                 } header: {
-                    Text("Функции mashiro")
+                    Text("Умные функции")
                 }
 
-                // Cache Section
-                Section("Кеш и память") {
+                // Cache & Offline Downloads Section
+                Section("Кеш и загрузки") {
                     Toggle("Кешировать аудио на диск", isOn: $settings.audioCacheEnabled)
                         .tint(settings.accentColor)
                         .foregroundStyle(Theme.foreground)
@@ -187,7 +188,7 @@ struct SettingsView: View {
                     .listRowBackground(Theme.surface)
 
                     HStack {
-                        Text("Занято на диске")
+                        Text("Временный кеш")
                             .foregroundStyle(Theme.foreground)
                         Spacer()
                         Text(formattedCacheUsage)
@@ -200,7 +201,7 @@ struct SettingsView: View {
                         Task { await clearAllCaches() }
                     } label: {
                         HStack {
-                            Label("Очистить кеш обложек и аудио", systemImage: "trash")
+                            Label("Очистить временный кеш", systemImage: "trash")
                                 .foregroundStyle(settings.accentColor)
                             Spacer()
                             if isClearingCache {
@@ -210,6 +211,26 @@ struct SettingsView: View {
                     }
                     .disabled(isClearingCache)
                     .listRowBackground(Theme.surface)
+
+                    HStack {
+                        Text("Скачано на iPhone (\(appState.downloadedTracks.count))")
+                            .foregroundStyle(Theme.foreground)
+                        Spacer()
+                        Text(formattedDownloadsUsage)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(Theme.foregroundDim)
+                    }
+                    .listRowBackground(Theme.surface)
+
+                    if downloadsBytes > 0 || !appState.downloadedTracks.isEmpty {
+                        Button(role: .destructive) {
+                            showClearDownloadsConfirm = true
+                        } label: {
+                            Label("Удалить все скачанные треки", systemImage: "trash.fill")
+                                .foregroundStyle(Theme.danger)
+                        }
+                        .listRowBackground(Theme.surface)
+                    }
                 }
 
                 // Genius API Section
@@ -221,16 +242,16 @@ struct SettingsView: View {
 
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("Client Access Token")
+                            Text("Токен доступа")
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.foreground)
                             Spacer()
-                            Text(settings.hasGeniusToken ? "Сохранен в Keychain" : "Не задан")
+                            Text(settings.hasGeniusToken ? "Сохранён" : "Не задан")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(settings.hasGeniusToken ? Theme.success : Theme.foregroundFaint)
                         }
 
-                        SecureField("Вставьте токен Genius...", text: $geniusTokenInput)
+                        SecureField("Вставь токен Genius...", text: $geniusTokenInput)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .font(.callout.monospaced())
@@ -243,7 +264,7 @@ struct SettingsView: View {
                                 settings.saveGeniusToken(geniusTokenInput)
                                 geniusTokenInput = ""
                                 Task { await GeniusAPIService.shared.clearCache() }
-                                appState.showToast("Токен Genius сохранен в Keychain")
+                                appState.showToast("Токен Genius сохранён")
                             } label: {
                                 Text("Сохранить")
                                     .font(.subheadline.weight(.semibold))
@@ -275,7 +296,6 @@ struct SettingsView: View {
                         }
                     }
                     .padding(.vertical, 4)
-                    .id("settingsTop")
                     .listRowBackground(Theme.surface)
                 } header: {
                     Text("Genius API")
@@ -322,7 +342,19 @@ struct SettingsView: View {
                     Task { await appState.logout() }
                 }
             } message: {
-                Text("OAuth-токен будет удален из Keychain, а воспроизведение остановлено.")
+                Text("Ты выйдешь из аккаунта, а воспроизведение будет остановлено.")
+            }
+            .alert("Удалить все загрузки?", isPresented: $showClearDownloadsConfirm) {
+                Button("Отмена", role: .cancel) {}
+                Button("Удалить", role: .destructive) {
+                    Task {
+                        await appState.clearAllDownloads()
+                        await refreshCacheSizes()
+                        appState.showToast("Все загрузки удалены")
+                    }
+                }
+            } message: {
+                Text("Все скачанные офлайн-треки будут удалены с iPhone.")
             }
         }
     }
@@ -333,9 +365,15 @@ struct SettingsView: View {
         return String(format: "%.1f МБ", mb)
     }
 
+    private var formattedDownloadsUsage: String {
+        let mb = Double(downloadsBytes) / (1024.0 * 1024.0)
+        return String(format: "%.1f МБ", mb)
+    }
+
     private func refreshCacheSizes() async {
         audioCacheBytes = await AudioDiskCache.shared.totalSizeBytes()
         imageCacheBytes = await ImageCache.shared.totalDiskSizeBytes()
+        downloadsBytes = await AudioDiskCache.shared.downloadsSizeBytes()
     }
 
     private func clearAllCaches() async {

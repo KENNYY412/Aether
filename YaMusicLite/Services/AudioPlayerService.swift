@@ -82,6 +82,7 @@ final class AudioPlayerService: ObservableObject {
     private var waveSessionId: String?
     private var waveBatchId: String?
     private var isExtendingWave = false
+    private var sessionWaveSeenIDs: Set<String> = []
 
     private var sleepTimerTask: Task<Void, Never>?
     private var preloadTask: Task<Void, Never>?
@@ -465,17 +466,51 @@ final class AudioPlayerService: ObservableObject {
         waveBatchId = nil
 
         do {
-            let response = try await api.waveSession(station: station, sessionId: nil, queue: [])
+            var response = try await api.waveSession(station: station, sessionId: nil, queue: [])
             guard waveGen == loadGeneration else { return }
             guard !response.tracks.isEmpty else {
                 isLoadingTrack = false
-                errorMessage = "Волна не вернула треков. Попробуйте еще раз."
+                errorMessage = "Волна не вернула треков. Попробуй еще раз."
                 return
             }
+
+            if sessionWaveSeenIDs.count > 250 {
+                sessionWaveSeenIDs.removeAll()
+            }
+
+            // Avoid replaying the exact same initial tracks when restarting My Wave in the same app session
+            var candidates = dedupeTracks(response.tracks)
+            var fresh = candidates.filter { !sessionWaveSeenIDs.contains($0.baseId) }
+
+            if fresh.count < 2, let sid = response.radioSessionId, let seedId = candidates.last?.id {
+                await api.sendWaveFeedback(station: station, type: "skip", trackId: candidates.first?.id, batchId: response.batchId, totalPlayedSeconds: 0)
+                if let nextBatch = try? await api.waveSession(station: station, sessionId: sid, queue: [seedId]),
+                   !nextBatch.tracks.isEmpty {
+                    guard waveGen == loadGeneration else { return }
+                    response = nextBatch
+                    let nextCandidates = dedupeTracks(nextBatch.tracks)
+                    let nextFresh = nextCandidates.filter { !sessionWaveSeenIDs.contains($0.baseId) }
+                    if !nextFresh.isEmpty {
+                        fresh = nextFresh
+                    } else {
+                        candidates = nextCandidates
+                    }
+                }
+            }
+
+            let chosen: [YMTrack]
+            if !fresh.isEmpty {
+                let stale = candidates.filter { track in !fresh.contains(where: { $0.baseId == track.baseId }) }
+                chosen = fresh + stale
+            } else {
+                // Entire batch was already heard earlier -> rotate start offset so user gets a different track first
+                chosen = candidates.shuffled()
+            }
+
             waveSessionId = response.radioSessionId
             waveBatchId = response.batchId
-            queue = dedupeTracks(response.tracks)
-            originalQueue = queue
+            queue = chosen
+            originalQueue = chosen
             currentIndex = 0
             isShuffle = false
 
@@ -715,6 +750,78 @@ final class AudioPlayerService: ObservableObject {
         persistSession()
     }
 
+    func clearUpcomingQueue() {
+        guard currentIndex < queue.count else { return }
+        let keep = Array(queue.prefix(currentIndex + 1))
+        queue = keep
+        originalQueue = keep
+        persistSession()
+    }
+
+    func downloadTrackForOffline(_ track: YMTrack) async throws {
+        if await AudioDiskCache.shared.downloadedFileURL(trackId: track.id) != nil {
+            return
+        }
+
+        if track.isExternal {
+            let info = try await ExternalAudioService.shared.resolveDownloadStream(for: track)
+            _ = try await AudioDiskCache.shared.downloadToPermanentStorage(
+                from: info.url,
+                trackId: track.id,
+                codec: info.codec
+            )
+            return
+        }
+
+        let token = await api.currentToken()
+        guard !token.isEmpty else {
+            throw YMAPIError.missingToken
+        }
+
+        // Prefer uncensored version if enabled & available
+        if settings.censorBypassEnabled {
+            let knownCensored = await CensorBypassService.shared.isKnownCensored(track.id)
+            let prefersOrig = await CensorBypassService.shared.prefersOriginal(for: track.id)
+            if knownCensored && !prefersOrig {
+                if let cachedCensor = await AudioDiskCache.shared.cachedCensorFileURL(trackId: track.id),
+                   await AudioDiskCache.shared.copyToPermanentStorage(from: cachedCensor.url, trackId: track.id, codec: cachedCensor.codec) != nil {
+                    return
+                }
+                if let remoteURL = await CensorBypassService.shared.replacementURL(for: track.id) {
+                    _ = try await AudioDiskCache.shared.downloadToPermanentStorage(
+                        from: remoteURL,
+                        trackId: track.id,
+                        codec: "unknown"
+                    )
+                    return
+                }
+            }
+        }
+
+        let quality = settings.audioQuality
+        if let cached = await AudioDiskCache.shared.cachedFileURL(trackId: track.id, quality: quality),
+           await AudioDiskCache.shared.copyToPermanentStorage(from: cached, trackId: track.id, codec: cached.pathExtension) != nil {
+            return
+        }
+
+        let info = try await streamService.resolveStream(
+            trackId: track.id,
+            quality: quality,
+            token: token,
+            censorBypassEnabled: false
+        )
+        let headers = [
+            "X-Yandex-Music-Client": YandexAPIClient.musicClientHeader,
+            "User-Agent": "Yandex-Music-API"
+        ]
+        _ = try await AudioDiskCache.shared.downloadToPermanentStorage(
+            from: info.url,
+            trackId: track.id,
+            codec: info.codec,
+            headers: headers
+        )
+    }
+
     func clearStreamCache() async {
         await streamService.clearCache()
     }
@@ -849,6 +956,29 @@ final class AudioPlayerService: ObservableObject {
         progress.currentTime = startAt
         progress.duration = track.durationSeconds
         currentStreamInfo = nil
+
+        if isWave {
+            sessionWaveSeenIDs.insert(track.baseId)
+        }
+
+        // -1. Permanent Offline Downloads ALWAYS win (zero network needed, works for both Yandex and SC/YT!)
+        if !forceOriginalStream,
+           let downloaded = await AudioDiskCache.shared.downloadedFileURL(trackId: track.id) {
+            guard gen == loadGeneration else { return }
+            isCensorAvailableForCurrent = !track.isExternal && (await CensorBypassService.shared.isKnownCensored(track.id))
+            let info = YMStreamInfo(
+                trackId: track.id,
+                url: downloaded.url,
+                codec: downloaded.codec,
+                bitrate: 0,
+                source: "offline",
+                isCensorReplaced: false
+            )
+            let item = AVPlayerItem(asset: AVURLAsset(url: downloaded.url))
+            item.audioTimePitchAlgorithm = .timeDomain
+            startPreparedItem(item, info: info, track: track, generation: gen, autoplay: autoplay, useCrossfade: useCrossfade)
+            return
+        }
 
         // 0. External tracks (SoundCloud / YouTube) bypass Yandex auth/censor/AI filter
         if track.isExternal {

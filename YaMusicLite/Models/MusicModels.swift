@@ -416,6 +416,10 @@ enum YMTimeFormat {
     static func plural(_ value: Int64, _ one: String, _ few: String, _ many: String) -> String {
         "\(spacedNumber(value)) \(pluralWord(value, one, few, many))"
     }
+
+    static func plural(_ value: Int, one: String, few: String, many: String) -> String {
+        pluralWord(Int64(value), one, few, many)
+    }
 }
 
 enum YMURLHelper {

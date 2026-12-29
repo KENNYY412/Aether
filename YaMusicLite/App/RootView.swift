@@ -61,6 +61,11 @@ struct RootView: View {
                 .preferredColorScheme(.dark)
                 .tint(settings.accentColor)
         }
+        .sheet(item: $appState.trackForPlaylistSheet) { track in
+            AddToPlaylistSheetView(track: track)
+                .environmentObject(appState)
+                .environmentObject(appState.settings)
+        }
     }
 }
 

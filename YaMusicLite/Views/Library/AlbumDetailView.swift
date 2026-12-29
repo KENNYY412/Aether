@@ -153,6 +153,39 @@ struct AlbumDetailView: View {
         .background(Theme.background.ignoresSafeArea())
         .navigationTitle(detail?.title ?? initialTitle ?? "Альбом")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let detail {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Menu {
+                        if !detail.tracks.isEmpty {
+                            Button {
+                                Task { await appState.downloadBatch(detail.tracks, label: detail.title) }
+                            } label: {
+                                Label("Скачать альбом на iPhone", systemImage: "arrow.down.circle")
+                            }
+
+                            Button {
+                                for track in detail.tracks {
+                                    player.addToQueue(track)
+                                }
+                                appState.showToast("Альбом добавлен в очередь")
+                            } label: {
+                                Label("Добавить в очередь", systemImage: "text.append")
+                            }
+                        }
+
+                        if let shareURL = URL(string: "https://music.yandex.ru/album/\(detail.id)") {
+                            ShareLink(item: shareURL) {
+                                Label("Поделиться", systemImage: "square.and.arrow.up")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .foregroundStyle(settings.accentColor)
+                    }
+                }
+            }
+        }
         .fullScreenCover(isPresented: $showCoverViewer) {
             if let cover = detail?.coverURL?.replacingOccurrences(of: "600x600", with: "1000x1000") {
                 FullScreenImageViewer(imageURLs: [cover], title: detail?.title)
@@ -167,7 +200,7 @@ struct AlbumDetailView: View {
         var parts: [String] = []
         if let year = album.year, year > 0 { parts.append(String(year)) }
         if let genre = album.genre, !genre.isEmpty { parts.append(genre) }
-        parts.append("\(album.tracks.count) треков")
+        parts.append("\(album.tracks.count) \(YMTimeFormat.plural(album.tracks.count, one: "трек", few: "трека", many: "треков"))")
         return parts.joined(separator: " - ")
     }
 

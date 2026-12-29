@@ -363,6 +363,8 @@ private struct SyncedLyricsScrollView: View {
     let accentColor: Color
     let onSeek: (Double) -> Void
 
+    @State private var userPausedAutoScrollUntil: Date = .distantPast
+
     private var activeLineIndex: Int? {
         guard lyrics.synced else { return nil }
         let currentMs = Int64(progress.currentTime * 1000)
@@ -377,63 +379,96 @@ private struct SyncedLyricsScrollView: View {
         return matched
     }
 
+    private var isAutoScrollPaused: Bool {
+        Date() < userPausedAutoScrollUntil
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        Text("Источник: \(lyrics.sourceLabel)")
-                            .font(.caption)
-                            .foregroundStyle(Theme.foregroundFaint)
-                        Spacer()
-                        if lyrics.synced {
-                            Text("Синхронизирован")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(accentColor)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(accentColor.opacity(0.16))
-                                .clipShape(Capsule())
+            ZStack(alignment: .bottomTrailing) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        HStack {
+                            Text("Источник: \(lyrics.sourceLabel)")
+                                .font(.caption)
+                                .foregroundStyle(Theme.foregroundFaint)
+                            Spacer()
+                            if lyrics.synced {
+                                Text("Синхронизирован")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(accentColor)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(accentColor.opacity(0.16))
+                                    .clipShape(Capsule())
+                            }
+                        }
+
+                        ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { idx, line in
+                            let isActive = (activeLineIndex == idx)
+                            let isPast = (activeLineIndex != nil && idx < (activeLineIndex ?? 0))
+
+                            Text(line.text.isEmpty ? " " : line.text)
+                                .font(.system(size: isActive ? 22 : 19, weight: isActive ? .bold : .semibold))
+                                .foregroundStyle(
+                                    isActive
+                                        ? accentColor
+                                        : (lyrics.synced
+                                            ? (isPast ? Theme.foregroundFaint : Theme.foreground.opacity(0.65))
+                                            : Theme.foreground)
+                                )
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    if lyrics.synced && line.timeMs > 0 {
+                                        userPausedAutoScrollUntil = .distantPast
+                                        onSeek(line.timeSeconds)
+                                    }
+                                }
+                                .id(idx)
+                        }
+
+                        if !lyrics.writers.isEmpty {
+                            Text("Авторы: \(lyrics.writers.joined(separator: ", "))")
+                                .font(.caption)
+                                .foregroundStyle(Theme.foregroundFaint)
+                                .padding(.top, 16)
                         }
                     }
-
-                    ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { idx, line in
-                        let isActive = (activeLineIndex == idx)
-                        let isPast = (activeLineIndex != nil && idx < (activeLineIndex ?? 0))
-
-                        Text(line.text.isEmpty ? " " : line.text)
-                            .font(.system(size: isActive ? 22 : 19, weight: isActive ? .bold : .semibold))
-                            .foregroundStyle(
-                                isActive
-                                    ? accentColor
-                                    : (lyrics.synced
-                                        ? (isPast ? Theme.foregroundFaint : Theme.foreground.opacity(0.65))
-                                        : Theme.foreground)
-                            )
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                if lyrics.synced && line.timeMs > 0 {
-                                    onSeek(line.timeSeconds)
-                                }
-                            }
-                            .id(idx)
-                    }
-
-                    if !lyrics.writers.isEmpty {
-                        Text("Авторы: \(lyrics.writers.joined(separator: ", "))")
-                            .font(.caption)
-                            .foregroundStyle(Theme.foregroundFaint)
-                            .padding(.top, 16)
+                    .padding(20)
+                    .padding(.bottom, 60)
+                }
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 10)
+                        .onChanged { _ in
+                            userPausedAutoScrollUntil = Date().addingTimeInterval(6)
+                        }
+                )
+                .onChange(of: activeLineIndex) { newIndex in
+                    guard let newIndex, !isAutoScrollPaused else { return }
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        proxy.scrollTo(newIndex, anchor: .center)
                     }
                 }
-                .padding(20)
-                .padding(.bottom, 60)
-            }
-            .onChange(of: activeLineIndex) { newIndex in
-                guard let newIndex else { return }
-                withAnimation(.easeInOut(duration: 0.35)) {
-                    proxy.scrollTo(newIndex, anchor: .center)
+
+                if lyrics.synced, isAutoScrollPaused, let active = activeLineIndex {
+                    Button {
+                        userPausedAutoScrollUntil = .distantPast
+                        withAnimation(.easeInOut(duration: 0.3)) {
+                            proxy.scrollTo(active, anchor: .center)
+                        }
+                    } label: {
+                        Label("К текущей", systemImage: "arrow.uturn.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(accentColor)
+                            .clipShape(Capsule())
+                            .shadow(color: .black.opacity(0.45), radius: 8, y: 4)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(18)
                 }
             }
         }
