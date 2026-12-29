@@ -1,0 +1,43 @@
+stages:
+  - build
+
+build_ios_ipa:
+  stage: build
+  tags:
+    - saas-macos-medium-m1
+  image: macos-15-xcode-16
+  variables:
+    HOMEBREW_NO_AUTO_UPDATE: "1"
+    HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  script:
+    - xcodebuild -version
+    - brew install xcodegen
+    - xcodegen generate
+    - |
+      xcodebuild build \
+        -project YaMusicLite.xcodeproj \
+        -scheme YaMusicLite \
+        -configuration Release \
+        -sdk iphoneos \
+        -destination 'generic/platform=iOS' \
+        -derivedDataPath build \
+        CODE_SIGNING_ALLOWED=NO \
+        CODE_SIGNING_REQUIRED=NO \
+        CODE_SIGN_IDENTITY=""
+    - |
+      APP_PATH="build/Build/Products/Release-iphoneos/YaMusicLite.app"
+      if [ ! -d "$APP_PATH" ]; then
+        echo "App bundle not found at $APP_PATH"
+        find build -maxdepth 5 -name "*.app"
+        exit 1
+      fi
+      rm -rf Payload YaMusicLite.ipa
+      mkdir -p Payload
+      cp -R "$APP_PATH" Payload/
+      zip -r -y YaMusicLite.ipa Payload
+      ls -lh YaMusicLite.ipa
+  artifacts:
+    name: "YaMusicLite-iOS-IPA"
+    paths:
+      - YaMusicLite.ipa
+    expire_in: 7 days
