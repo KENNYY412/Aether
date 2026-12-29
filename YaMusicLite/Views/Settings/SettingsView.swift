@@ -174,6 +174,26 @@ struct SettingsView: View {
 
                 // Cache & Offline Downloads Section
                 Section("Кеш и загрузки") {
+                    Toggle(isOn: $settings.autoDownloadLikedTracks) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Автоскачивать любимые треки")
+                                .foregroundStyle(Theme.foreground)
+                            Text("Новые лайкнутые треки будут сами сохраняться на iPhone для офлайна")
+                                .font(.caption)
+                                .foregroundStyle(Theme.foregroundDim)
+                        }
+                    }
+                    .tint(settings.accentColor)
+                    .onChange(of: settings.autoDownloadLikedTracks) { enabled in
+                        if enabled && !appState.likedTracks.isEmpty {
+                            let missing = appState.likedTracks.filter { ($0.available || $0.isExternal) && !appState.isDownloaded($0) }
+                            if !missing.isEmpty {
+                                appState.startBatchDownload(missing, label: "Мне нравится")
+                            }
+                        }
+                    }
+                    .listRowBackground(Theme.surface)
+
                     Toggle("Кешировать аудио на диск", isOn: $settings.audioCacheEnabled)
                         .tint(settings.accentColor)
                         .foregroundStyle(Theme.foreground)

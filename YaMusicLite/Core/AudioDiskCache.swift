@@ -10,17 +10,18 @@ actor AudioDiskCache {
     private static let knownExtensions = ["mp3", "m4a", "flac", "aac", "wav", "ogg"]
 
     private init() {
-        let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory
+        let fm = FileManager.default
+        let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? fm.temporaryDirectory
         let dir = caches.appendingPathComponent("AudioCache", isDirectory: true)
         self.directory = dir
-        try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.temporaryDirectory
         let dlDir = appSupport.appendingPathComponent("Aether/Downloads", isDirectory: true)
         self.downloadsDirectory = dlDir
-        try? fileManager.createDirectory(at: dlDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: dlDir, withIntermediateDirectories: true)
     }
 
     private func canonicalTrackKey(_ trackId: String) -> String {

@@ -23,6 +23,7 @@ final class SettingsStore: ObservableObject {
         static let playbackSpeed = "ym_playback_speed_v1"
         static let crossfadeSeconds = "ym_crossfade_seconds_v1"
         static let preloadNextTrack = "ym_preload_next_track_v1"
+        static let autoDownloadLikedTracks = "aether_auto_download_liked_v1"
     }
 
     @Published var audioQuality: YMAudioQuality {
@@ -84,6 +85,10 @@ final class SettingsStore: ObservableObject {
 
     @Published var preloadNextTrack: Bool {
         didSet { defaults.set(preloadNextTrack, forKey: Keys.preloadNextTrack) }
+    }
+
+    @Published var autoDownloadLikedTracks: Bool {
+        didSet { defaults.set(autoDownloadLikedTracks, forKey: Keys.autoDownloadLikedTracks) }
     }
 
     @Published var hasGeniusToken: Bool
@@ -165,6 +170,8 @@ final class SettingsStore: ObservableObject {
         } else {
             self.preloadNextTrack = defaults.bool(forKey: Keys.preloadNextTrack)
         }
+
+        self.autoDownloadLikedTracks = defaults.bool(forKey: Keys.autoDownloadLikedTracks)
 
         self.hasGeniusToken = (KeychainStore.load(.geniusAccessToken) != nil)
     }

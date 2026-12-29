@@ -133,6 +133,20 @@ struct LibraryView: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(filteredTracks.isEmpty)
+
+                            Button {
+                                appState.startBatchDownload(appState.likedTracks, label: "Мне нравится")
+                            } label: {
+                                Image(systemName: appState.batchDownloadProgress != nil ? "arrow.down.circle.fill" : "arrow.down.circle")
+                                    .font(.system(size: 19, weight: .semibold))
+                                    .foregroundStyle(settings.accentColor)
+                                    .frame(width: 46, height: 44)
+                                    .background(Theme.surface2)
+                                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(appState.likedTracks.isEmpty)
+                            .accessibilityLabel("Скачать всё из Мне нравится")
                         }
 
                         // Quick Filter inside Favorites + Offline toggle

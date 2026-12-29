@@ -93,6 +93,15 @@ private struct MainTabScaffold: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+            if let dl = appState.batchDownloadProgress {
+                BatchDownloadBanner(progress: dl) {
+                    appState.cancelBatchDownload()
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             if player.currentTrack != nil {
                 MiniPlayerBar()
                     .padding(.horizontal, 12)
@@ -152,5 +161,71 @@ private struct CustomTabBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct BatchDownloadBanner: View {
+    @EnvironmentObject private var settings: SettingsStore
+    let progress: BatchDownloadProgress
+    let onStop: () -> Void
+
+    private var fraction: Double {
+        guard progress.total > 0 else { return 0 }
+        return min(1, max(0, Double(progress.completed) / Double(progress.total)))
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 10) {
+                ProgressView()
+                    .scaleEffect(0.75)
+                    .tint(settings.accentColor)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Скачивание: \(progress.label)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.foreground)
+                        .lineLimit(1)
+                    Text("\(progress.completed) из \(progress.total)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(Theme.foregroundDim)
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    onStop()
+                } label: {
+                    Text("Стоп")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.danger)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Theme.danger.opacity(0.14))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.1))
+                    Capsule()
+                        .fill(settings.accentColor)
+                        .frame(width: max(4, geo.size.width * fraction))
+                        .animation(.easeOut(duration: 0.2), value: fraction)
+                }
+            }
+            .frame(height: 3)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Theme.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.line, lineWidth: 0.9)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }

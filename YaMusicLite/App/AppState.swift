@@ -9,6 +9,12 @@ enum MainTab: Hashable {
     case library
 }
 
+struct BatchDownloadProgress: Equatable {
+    let label: String
+    let completed: Int
+    let total: Int
+}
+
 enum AppRoute: Hashable {
     case likedTracks
     case playlists
@@ -57,12 +63,14 @@ final class AppState: ObservableObject {
     @Published var downloadedTracks: [YMTrack] = []
     @Published var downloadedTrackIDs: Set<String> = []
     @Published var downloadingTrackIDs: Set<String> = []
+    @Published var batchDownloadProgress: BatchDownloadProgress?
     @Published var likedAlbums: [YMAlbumBrief] = []
     @Published var likedArtists: [YMArtist] = []
     @Published var playlists: [YMPlaylist] = []
     @Published var isLoadingLibrary: Bool = false
 
     private var likedBackfillTask: Task<Void, Never>?
+    private var batchDownloadTask: Task<Void, Never>?
 
     var visiblePlaylists: [YMPlaylist] {
         playlists.filter { !settings.hiddenPlaylistIDs.contains($0.id) }
@@ -205,6 +213,8 @@ final class AppState: ObservableObject {
     func logout() async {
         player.stopAndClear()
         likedBackfillTask?.cancel()
+        batchDownloadTask?.cancel()
+        batchDownloadProgress = nil
         KeychainStore.delete(.yandexOAuthToken)
         PersistenceStore.clearProfile()
         PersistenceStore.clearLibraryCaches()
@@ -500,32 +510,68 @@ final class AppState: ObservableObject {
     }
 
     func downloadBatch(_ tracks: [YMTrack], label: String) async {
-        let pending = tracks.filter { $0.available && !isDownloaded($0) && !isDownloading($0) }
+        startBatchDownload(tracks, label: label)
+    }
+
+    func startBatchDownload(_ tracks: [YMTrack], label: String) {
+        let pending = tracks.filter { ($0.available || $0.isExternal) && !isDownloaded($0) && !isDownloading($0) }
         guard !pending.isEmpty else {
             showToast("Все доступные треки уже скачаны")
             return
         }
-        showToast("Скачиваем \(pending.count) \(YMTimeFormat.plural(pending.count, one: "трек", few: "трека", many: "треков")) из «\(label)»...")
-        var saved = 0
-        for track in pending {
-            let key = track.baseId
-            downloadingTrackIDs.insert(key)
-            do {
-                try await player.downloadTrackForOffline(track)
-                downloadedTrackIDs.insert(key)
-                downloadedTracks.removeAll { $0.baseId == key }
-                downloadedTracks.insert(track, at: 0)
-                saved += 1
-            } catch {
-                // Continue downloading remaining tracks
+
+        batchDownloadTask?.cancel()
+        let total = pending.count
+        batchDownloadProgress = BatchDownloadProgress(label: label, completed: 0, total: total)
+
+        batchDownloadTask = Task { [weak self] in
+            guard let self else { return }
+            var saved = 0
+            var processed = 0
+            for track in pending {
+                if Task.isCancelled { break }
+                let key = track.baseId
+                self.downloadingTrackIDs.insert(key)
+                do {
+                    try await self.player.downloadTrackForOffline(track)
+                    if !Task.isCancelled {
+                        self.downloadedTrackIDs.insert(key)
+                        self.downloadedTracks.removeAll { $0.baseId == key }
+                        self.downloadedTracks.insert(track, at: 0)
+                        saved += 1
+                    }
+                } catch {
+                    // Continue with remaining tracks
+                }
+                self.downloadingTrackIDs.remove(key)
+                processed += 1
+                if !Task.isCancelled {
+                    self.batchDownloadProgress = BatchDownloadProgress(label: label, completed: processed, total: total)
+                    if saved > 0 && saved % 5 == 0 {
+                        PersistenceStore.saveDownloadedTracks(self.downloadedTracks)
+                    }
+                }
             }
-            downloadingTrackIDs.remove(key)
+            PersistenceStore.saveDownloadedTracks(self.downloadedTracks)
+            if !Task.isCancelled {
+                self.batchDownloadProgress = nil
+                self.showToast("Скачано \(saved) из \(total)")
+            }
         }
+    }
+
+    func cancelBatchDownload() {
+        batchDownloadTask?.cancel()
+        batchDownloadTask = nil
+        batchDownloadProgress = nil
         PersistenceStore.saveDownloadedTracks(downloadedTracks)
-        showToast("Скачано \(saved) из \(pending.count)")
+        showToast("Загрузка остановлена")
     }
 
     func clearAllDownloads() async {
+        batchDownloadTask?.cancel()
+        batchDownloadTask = nil
+        batchDownloadProgress = nil
         await AudioDiskCache.shared.clearDownloads()
         downloadedTrackIDs.removeAll()
         downloadedTracks.removeAll()
@@ -668,6 +714,9 @@ final class AppState: ObservableObject {
                     likedTracks.insert(track, at: 0)
                 }
                 showToast("Добавлено в избранное")
+                if settings.autoDownloadLikedTracks && !isDownloaded(track) {
+                    Task { await self.autoDownloadSingleTrack(track) }
+                }
             }
             PersistenceStore.saveLikedExternalTracks(likedExternalTracks)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -704,6 +753,9 @@ final class AppState: ObservableObject {
             try await api.setLike(uid: uid, trackId: idKey, dislike: false, remove: currentlyLiked)
             if !currentlyLiked && player.isWave {
                 await api.sendWaveFeedback(station: player.stationId, type: "like", trackId: track.id)
+            }
+            if !currentlyLiked && settings.autoDownloadLikedTracks && !isDownloaded(track) {
+                Task { await self.autoDownloadSingleTrack(track) }
             }
         } catch {
             // Full rollback on failure
@@ -763,6 +815,22 @@ final class AppState: ObservableObject {
             }
             likedTracks = previousLikedTracks
             showToast("Не удалось поставить дизлайк")
+        }
+    }
+
+    private func autoDownloadSingleTrack(_ track: YMTrack) async {
+        let key = track.baseId
+        guard !downloadedTrackIDs.contains(key), !downloadingTrackIDs.contains(key) else { return }
+        downloadingTrackIDs.insert(key)
+        defer { downloadingTrackIDs.remove(key) }
+        do {
+            try await player.downloadTrackForOffline(track)
+            downloadedTrackIDs.insert(key)
+            downloadedTracks.removeAll { $0.baseId == key }
+            downloadedTracks.insert(track, at: 0)
+            PersistenceStore.saveDownloadedTracks(downloadedTracks)
+        } catch {
+            // Silent background auto-download failure
         }
     }
 

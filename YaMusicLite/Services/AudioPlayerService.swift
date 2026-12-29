@@ -965,7 +965,11 @@ final class AudioPlayerService: ObservableObject {
         if !forceOriginalStream,
            let downloaded = await AudioDiskCache.shared.downloadedFileURL(trackId: track.id) {
             guard gen == loadGeneration else { return }
-            isCensorAvailableForCurrent = !track.isExternal && (await CensorBypassService.shared.isKnownCensored(track.id))
+            if track.isExternal {
+                isCensorAvailableForCurrent = false
+            } else {
+                isCensorAvailableForCurrent = await CensorBypassService.shared.isKnownCensored(track.id)
+            }
             let info = YMStreamInfo(
                 trackId: track.id,
                 url: downloaded.url,
