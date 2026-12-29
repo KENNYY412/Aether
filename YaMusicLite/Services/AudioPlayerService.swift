@@ -205,7 +205,7 @@ final class AudioPlayerService: ObservableObject {
         center.likeCommand.localizedShortTitle = "Нравится"
         center.likeCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, let track = self.currentTrack, !track.isExternal else { return }
+                guard let self, let track = self.currentTrack else { return }
                 await self.onToggleLikeCurrentTrack?(track)
                 self.refreshRemoteLikeState()
             }
@@ -215,7 +215,7 @@ final class AudioPlayerService: ObservableObject {
 
     func refreshRemoteLikeState() {
         let center = MPRemoteCommandCenter.shared()
-        guard let track = currentTrack, !track.isExternal else {
+        guard let track = currentTrack else {
             center.likeCommand.isEnabled = false
             center.likeCommand.isActive = false
             return

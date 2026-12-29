@@ -49,6 +49,7 @@ final class AppState: ObservableObject {
     @Published var likedArtistIDs: Set<String> = []
     @Published var censorBypassTrackIDs: Set<String> = []
     @Published var likedTracks: [YMTrack] = []
+    @Published var likedExternalTracks: [YMTrack] = []
     @Published var likedAlbums: [YMAlbumBrief] = []
     @Published var likedArtists: [YMArtist] = []
     @Published var playlists: [YMPlaylist] = []
@@ -86,6 +87,12 @@ final class AppState: ObservableObject {
         self.settings = SettingsStore.shared
         self.player = AudioPlayerService(api: api, settings: settings)
         self.profile = PersistenceStore.loadProfile()
+        let savedExternalLikes = PersistenceStore.loadLikedExternalTracks()
+        self.likedExternalTracks = savedExternalLikes
+        if !savedExternalLikes.isEmpty {
+            self.likedTrackIDs = Set(savedExternalLikes.map { $0.id })
+            self.likedTracks = savedExternalLikes
+        }
 
         self.player.onDislikeAITrack = { [weak self] track in
             await self?.dislikeTrack(track, skipIfCurrent: false)
@@ -245,10 +252,31 @@ final class AppState: ObservableObject {
         async let artistsReq = try? api.likedArtists(uid: uid)
 
         let (lIds, dIds, pls, albs, arts) = await (likedIdsReq, dislikedIdsReq, playlistsReq, albumsReq, artistsReq)
+        let localExt = likedExternalTracks.isEmpty
+            ? PersistenceStore.loadLikedExternalTracks()
+            : likedExternalTracks
+        likedExternalTracks = localExt
+        let extIds = Set(localExt.map { $0.id })
+
         if let lIds {
-            likedTrackIDs = Set(lIds)
+            likedTrackIDs = Set(lIds).union(extIds)
             if let loadedTracks = try? await api.tracks(ids: Array(lIds.prefix(300))) {
-                likedTracks = loadedTracks
+                var seen = Set<String>()
+                var merged: [YMTrack] = []
+                for t in localExt where seen.insert(t.id).inserted {
+                    merged.append(t)
+                }
+                for t in loadedTracks where seen.insert(t.id).inserted {
+                    merged.append(t)
+                }
+                likedTracks = merged
+            } else if likedTracks.isEmpty && !localExt.isEmpty {
+                likedTracks = localExt
+            }
+        } else if !localExt.isEmpty {
+            likedTrackIDs.formUnion(extIds)
+            if likedTracks.isEmpty {
+                likedTracks = localExt
             }
         }
         if let dIds {
@@ -449,16 +477,39 @@ final class AppState: ObservableObject {
     // MARK: - Likes & Dislikes
 
     func isLiked(_ track: YMTrack) -> Bool {
-        likedTrackIDs.contains(track.baseId) || likedTrackIDs.contains(track.id)
+        if track.isExternal {
+            return likedTrackIDs.contains(track.id)
+        }
+        return likedTrackIDs.contains(track.baseId) || likedTrackIDs.contains(track.id)
     }
 
     func isDisliked(_ track: YMTrack) -> Bool {
-        dislikedTrackIDs.contains(track.baseId) || dislikedTrackIDs.contains(track.id)
+        if track.isExternal {
+            return dislikedTrackIDs.contains(track.id)
+        }
+        return dislikedTrackIDs.contains(track.baseId) || dislikedTrackIDs.contains(track.id)
     }
 
     func toggleLike(_ track: YMTrack) async {
         if track.isExternal {
-            showToast("Лайки работают только для треков Яндекс Музыки")
+            let currentlyLiked = isLiked(track)
+            if currentlyLiked {
+                likedTrackIDs.remove(track.id)
+                likedExternalTracks.removeAll { $0.id == track.id }
+                likedTracks.removeAll { $0.id == track.id }
+                showToast("Убрано из избранного")
+            } else {
+                likedTrackIDs.insert(track.id)
+                likedExternalTracks.removeAll { $0.id == track.id }
+                likedExternalTracks.insert(track, at: 0)
+                if !likedTracks.contains(where: { $0.id == track.id }) {
+                    likedTracks.insert(track, at: 0)
+                }
+                showToast("Добавлено в избранное")
+            }
+            PersistenceStore.saveLikedExternalTracks(likedExternalTracks)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            player.refreshRemoteLikeState()
             return
         }
         guard let uid = profile?.uid, uid > 0 else {

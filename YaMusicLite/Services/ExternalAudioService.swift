@@ -209,7 +209,7 @@ actor ExternalAudioService {
             let track = YMTrack(
                 id: trackId,
                 title: title,
-                artists: [YMArtist(id: "", name: artistName, coverURL: nil)],
+                artists: [YMArtist(id: "ext_sc:\(artistName.lowercased())", name: artistName, coverURL: nil)],
                 albumId: nil,
                 albumTitle: "SoundCloud",
                 coverURL: artSmall,
@@ -468,7 +468,7 @@ actor ExternalAudioService {
         return YMTrack(
             id: "yt:\(videoId)",
             title: title,
-            artists: [YMArtist(id: "", name: artist, coverURL: nil)],
+            artists: [YMArtist(id: "ext_yt:\(artist.lowercased())", name: artist, coverURL: nil)],
             albumId: nil,
             albumTitle: "YouTube Music",
             coverURL: thumbSmall,
@@ -588,7 +588,7 @@ actor ExternalAudioService {
         let track = YMTrack(
             id: "yt:\(videoId)",
             title: trackTitle,
-            artists: [YMArtist(id: "", name: artistName, coverURL: nil)],
+            artists: [YMArtist(id: "ext_yt:\(artistName.lowercased())", name: artistName, coverURL: nil)],
             albumId: nil,
             albumTitle: "YouTube",
             coverURL: thumbSmall,

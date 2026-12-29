@@ -39,7 +39,8 @@ struct YMTrack: Codable, Identifiable, Hashable, Sendable {
     }
 
     var baseId: String {
-        id.split(separator: ":").first.map(String.init) ?? id
+        if isExternal { return id }
+        return id.split(separator: ":").first.map(String.init) ?? id
     }
 
     var isExternal: Bool {

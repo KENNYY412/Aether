@@ -36,6 +36,10 @@ enum PersistenceStore {
         baseDirectory.appendingPathComponent("user_profile.json")
     }
 
+    private static var likedExternalURL: URL {
+        baseDirectory.appendingPathComponent("liked_external_tracks.json")
+    }
+
     static func saveSession(_ session: PersistedPlaybackSession) {
         let url = sessionURL
         ioQueue.async {
@@ -99,6 +103,30 @@ enum PersistenceStore {
 
     static func clearProfile() {
         let url = profileURL
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    static func saveLikedExternalTracks(_ tracks: [YMTrack]) {
+        let url = likedExternalURL
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(tracks) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    static func loadLikedExternalTracks() -> [YMTrack] {
+        guard let data = try? Data(contentsOf: likedExternalURL),
+              let tracks = try? JSONDecoder().decode([YMTrack].self, from: data) else {
+            return []
+        }
+        return tracks
+    }
+
+    static func clearLikedExternalTracks() {
+        let url = likedExternalURL
         ioQueue.async {
             try? FileManager.default.removeItem(at: url)
         }

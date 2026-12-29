@@ -83,17 +83,15 @@ struct TrackRowView: View {
 
             Spacer(minLength: 8)
 
-            if !track.isExternal {
-                Button {
-                    Task { await appState.toggleLike(track) }
-                } label: {
-                    Image(systemName: appState.isLiked(track) ? "heart.fill" : "heart")
-                        .font(.system(size: 15))
-                        .foregroundStyle(appState.isLiked(track) ? settings.accentColor : Theme.foregroundFaint)
-                        .frame(width: 32, height: 32)
-                }
-                .buttonStyle(.plain)
+            Button {
+                Task { await appState.toggleLike(track) }
+            } label: {
+                Image(systemName: appState.isLiked(track) ? "heart.fill" : "heart")
+                    .font(.system(size: 15))
+                    .foregroundStyle(appState.isLiked(track) ? settings.accentColor : Theme.foregroundFaint)
+                    .frame(width: 32, height: 32)
             }
+            .buttonStyle(.plain)
 
             Text(track.formattedDuration)
                 .font(.caption.monospacedDigit())
@@ -127,15 +125,13 @@ struct TrackRowView: View {
                 Label("В конец очереди", systemImage: "text.append")
             }
 
-            if !track.isExternal {
-                Button {
-                    Task { await appState.toggleLike(track) }
-                } label: {
-                    Label(
-                        appState.isLiked(track) ? "Убрать из любимого" : "Мне нравится",
-                        systemImage: appState.isLiked(track) ? "heart.slash" : "heart"
-                    )
-                }
+            Button {
+                Task { await appState.toggleLike(track) }
+            } label: {
+                Label(
+                    appState.isLiked(track) ? "Убрать из любимого" : "Мне нравится",
+                    systemImage: appState.isLiked(track) ? "heart.slash" : "heart"
+                )
             }
 
             if let onRemoveFromPlaylist {

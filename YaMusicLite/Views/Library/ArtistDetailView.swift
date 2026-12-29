@@ -11,10 +11,24 @@ struct ArtistDetailView: View {
     @Binding var path: NavigationPath
 
     @State private var detail: YMArtistDetail?
+    @State private var externalTracks: [YMTrack] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var showPhotoViewer = false
     @State private var showAboutSheet = false
+
+    private var isExternalArtist: Bool {
+        let trimmed = artistId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || !trimmed.allSatisfy(\.isNumber)
+    }
+
+    private var resolvedArtistName: String {
+        let raw = (initialName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty { return raw }
+        if artistId.hasPrefix("ext_sc:") { return String(artistId.dropFirst(7)) }
+        if artistId.hasPrefix("ext_yt:") { return String(artistId.dropFirst(7)) }
+        return "Исполнитель"
+    }
 
     var body: some View {
         ScrollView {
@@ -24,6 +38,8 @@ struct ArtistDetailView: View {
                         .tint(settings.accentColor)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 60)
+                } else if isExternalArtist {
+                    externalArtistContent
                 } else if let errorMessage {
                     Text(errorMessage)
                         .font(.subheadline)
@@ -447,9 +463,150 @@ struct ArtistDetailView: View {
         return link.title
     }
 
+    @ViewBuilder
+    private var externalArtistContent: some View {
+        let artistName = resolvedArtistName
+        let avatarURL = externalTracks.first(where: { $0.coverURLLarge != nil || $0.coverURL != nil })?.coverURLLarge
+            ?? externalTracks.first?.coverURL
+        let scURL = URL(string: "https://soundcloud.com/search/people?q=\(YMURLHelper.encodeQueryComponent(artistName))")
+
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 14) {
+                CachedAsyncImage(urlString: avatarURL, cornerRadius: 18, placeholderIcon: "music.mic")
+                    .frame(width: 96, height: 96)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(artistId.hasPrefix("ext_yt:") ? "Внешний артист · YouTube" : "Внешний артист · SoundCloud / YT")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(settings.accentColor)
+                        .lineLimit(1)
+
+                    Text(artistName)
+                        .font(.title2.bold())
+                        .foregroundStyle(Theme.foreground)
+                        .lineLimit(2)
+
+                    Text(externalTracks.isEmpty ? "Профиль вне каталога Яндекса" : "Найдено \(externalTracks.count) треков")
+                        .font(.caption)
+                        .foregroundStyle(Theme.foregroundDim)
+                }
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 10) {
+                if !externalTracks.isEmpty {
+                    Button {
+                        Task { await player.play(tracks: externalTracks, startIndex: 0) }
+                    } label: {
+                        Label("Слушать", systemImage: "play.fill")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(settings.accentForegroundColor)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(settings.accentColor)
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        Task { await player.playShuffled(tracks: externalTracks) }
+                    } label: {
+                        Image(systemName: "shuffle")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.foreground)
+                            .frame(width: 44, height: 42)
+                            .background(Theme.surface2)
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if let scURL {
+                    Button {
+                        openURL(scURL)
+                    } label: {
+                        Label("SoundCloud", systemImage: "arrow.up.right.square")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.foreground)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .background(Theme.surface2)
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(16)
+        .background(Theme.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusLarge, style: .continuous)
+                .stroke(Theme.line, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusLarge, style: .continuous))
+
+        if externalTracks.isEmpty {
+            VStack(spacing: 12) {
+                Image(systemName: "person.crop.circle.badge.questionmark")
+                    .font(.system(size: 38))
+                    .foregroundStyle(Theme.foregroundFaint)
+                Text("Треки артиста не загрузились")
+                    .font(.headline)
+                    .foregroundStyle(Theme.foreground)
+                Text("Карточка недоступна в основном каталоге. Можно открыть поиск по артисту в SoundCloud или попробовать снова.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.foregroundDim)
+                    .multilineTextAlignment(.center)
+                Button {
+                    Task { await load() }
+                } label: {
+                    Text("Попробовать снова")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(settings.accentForegroundColor)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                        .background(settings.accentColor)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 36)
+            .padding(.horizontal, 16)
+            .background(Theme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusLarge, style: .continuous))
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionHeaderView(title: "Треки на SoundCloud и YouTube")
+                LazyVStack(spacing: 2) {
+                    ForEach(Array(externalTracks.enumerated()), id: \.element.id) { idx, track in
+                        TrackRowView(
+                            track: track,
+                            onTap: {
+                                Task { await player.play(tracks: externalTracks, startIndex: idx) }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     private func load() async {
         isLoading = true
         errorMessage = nil
+        if isExternalArtist {
+            let query = resolvedArtistName
+            if !query.isEmpty && query != "Исполнитель" {
+                let res = await ExternalAudioService.shared.search(query: query)
+                externalTracks = res.all
+            } else {
+                externalTracks = []
+            }
+            isLoading = false
+            return
+        }
         do {
             detail = try await appState.api.artist(artistId: artistId)
         } catch {

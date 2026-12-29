@@ -358,6 +358,9 @@ struct SearchView: View {
                         track: track,
                         onTap: {
                             Task { await player.play(tracks: visibleExternalTracks, startIndex: idx) }
+                        },
+                        onOpenArtist: { artist in
+                            path.append(AppRoute.artist(artist.id, artist.name))
                         }
                     )
                 }
