@@ -22,6 +22,8 @@ struct FullPlayerView: View {
     @State private var showTrackInfoSheet = false
 
     @State private var inlineLyrics: YMLyrics?
+    @State private var isScrolledToTop: Bool = true
+    @State private var dragStartedAtTop: Bool? = nil
     @State private var dismissDragOffset: CGFloat = 0
     @State private var hasTriggeredSwipeDismiss = false
 
@@ -55,14 +57,47 @@ struct FullPlayerView: View {
                     }
                     .coordinateSpace(name: "playerScroll")
                     .onPreferenceChange(PlayerScrollOffsetKey.self) { minY in
-                        // Pulling down past the top edge smoothly collapses the player
-                        if minY > 72 && !hasTriggeredSwipeDismiss {
-                            hasTriggeredSwipeDismiss = true
-                            let feedback = UIImpactFeedbackGenerator(style: .light)
-                            feedback.impactOccurred()
-                            dismiss()
-                        }
+                        isScrolledToTop = (minY >= -8)
                     }
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                            .onChanged { value in
+                                let dx = value.translation.width
+                                let dy = value.translation.height
+                                if dragStartedAtTop == nil {
+                                    dragStartedAtTop = isScrolledToTop
+                                }
+                                guard dragStartedAtTop == true, dy > 0, dy > abs(dx) * 1.25 else {
+                                    if dismissDragOffset != 0 {
+                                        dismissDragOffset = 0
+                                    }
+                                    return
+                                }
+                                dismissDragOffset = dy * 0.75
+                            }
+                            .onEnded { value in
+                                let startedAtTop = dragStartedAtTop == true
+                                dragStartedAtTop = nil
+                                let dx = value.translation.width
+                                let dy = value.translation.height
+                                let predictedY = value.predictedEndTranslation.height
+
+                                if startedAtTop
+                                    && dy > 0
+                                    && dy > abs(dx) * 1.15
+                                    && (dy > 75 || predictedY > 160)
+                                    && !hasTriggeredSwipeDismiss {
+                                    hasTriggeredSwipeDismiss = true
+                                    let feedback = UIImpactFeedbackGenerator(style: .light)
+                                    feedback.impactOccurred()
+                                    dismiss()
+                                } else if dismissDragOffset != 0 {
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                        dismissDragOffset = 0
+                                    }
+                                }
+                            }
+                    )
                     .frame(width: geo.size.width, height: geo.size.height)
                     .task(id: "\(track.id)_\(settings.showPlayerMiniLyrics)") {
                         await loadInlineLyricsIfNeeded(for: track)
@@ -139,7 +174,7 @@ struct FullPlayerView: View {
         let artworkSize = min(size.width - 48, max(200, size.height * 0.40))
 
         return VStack(spacing: 0) {
-            // Subtle top grabber bar + header with direct swipe-down gesture
+            // Subtle top grabber bar + header
             VStack(spacing: 6) {
                 Capsule()
                     .fill(Color.white.opacity(0.28))
@@ -148,28 +183,6 @@ struct FullPlayerView: View {
 
                 topHeaderBar(track: track)
             }
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                    .onChanged { value in
-                        let dy = value.translation.height
-                        if dy > 0 && dy > abs(value.translation.width) {
-                            dismissDragOffset = dy
-                        }
-                    }
-                    .onEnded { value in
-                        let dy = value.translation.height
-                        let predicted = value.predictedEndTranslation.height
-                        if dy > 85 || predicted > 180 {
-                            hasTriggeredSwipeDismiss = true
-                            dismiss()
-                        } else {
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
-                                dismissDragOffset = 0
-                            }
-                        }
-                    }
-            )
 
             Spacer(minLength: 10)
 

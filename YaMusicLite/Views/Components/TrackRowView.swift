@@ -93,7 +93,11 @@ struct TrackRowView: View {
         .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture {
-            onTap()
+            if isCurrent {
+                player.togglePlayPause()
+            } else {
+                onTap()
+            }
         }
         .contextMenu {
             Button {
