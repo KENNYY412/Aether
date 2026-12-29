@@ -19,6 +19,10 @@ final class SettingsStore: ObservableObject {
         static let accentTheme = "ym_accent_theme"
         static let showPlayerMiniLyrics = "ym_show_player_mini_lyrics"
         static let homeWidgets = "ym_home_widgets_v1"
+        static let hiddenPlaylistIDs = "ym_hidden_playlists_v1"
+        static let playbackSpeed = "ym_playback_speed_v1"
+        static let crossfadeSeconds = "ym_crossfade_seconds_v1"
+        static let preloadNextTrack = "ym_preload_next_track_v1"
     }
 
     @Published var audioQuality: YMAudioQuality {
@@ -66,9 +70,27 @@ final class SettingsStore: ObservableObject {
         didSet { persistHomeWidgets() }
     }
 
+    @Published var hiddenPlaylistIDs: Set<String> {
+        didSet { defaults.set(Array(hiddenPlaylistIDs), forKey: Keys.hiddenPlaylistIDs) }
+    }
+
+    @Published var playbackSpeed: Float {
+        didSet { defaults.set(playbackSpeed, forKey: Keys.playbackSpeed) }
+    }
+
+    @Published var crossfadeSeconds: Double {
+        didSet { defaults.set(crossfadeSeconds, forKey: Keys.crossfadeSeconds) }
+    }
+
+    @Published var preloadNextTrack: Bool {
+        didSet { defaults.set(preloadNextTrack, forKey: Keys.preloadNextTrack) }
+    }
+
     @Published var hasGeniusToken: Bool
 
     static let cacheLimitOptions: [Int] = [100, 250, 500, 1000, 2000]
+    static let speedOptions: [Float] = [0.5, 0.75, 0.85, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0]
+    static let crossfadeOptions: [Double] = [0, 2, 4, 6, 8, 10, 12]
 
     var accentColor: Color {
         Color(hex: accentTheme.colorHex)
@@ -121,7 +143,6 @@ final class SettingsStore: ObservableObject {
         if let data = defaults.data(forKey: Keys.homeWidgets),
            let decoded = try? JSONDecoder().decode([HomeWidgetConfig].self, from: data),
            !decoded.isEmpty {
-            // Ensure any newly introduced widget kinds are appended
             var merged = decoded
             for def in HomeWidgetConfig.defaults where !merged.contains(where: { $0.kind == def.kind }) {
                 merged.append(def)
@@ -129,6 +150,20 @@ final class SettingsStore: ObservableObject {
             self.homeWidgets = merged
         } else {
             self.homeWidgets = HomeWidgetConfig.defaults
+        }
+
+        self.hiddenPlaylistIDs = Set(defaults.stringArray(forKey: Keys.hiddenPlaylistIDs) ?? [])
+
+        let savedSpeed = defaults.float(forKey: Keys.playbackSpeed)
+        self.playbackSpeed = (savedSpeed >= 0.5 && savedSpeed <= 2.0) ? savedSpeed : 1.0
+
+        let savedCrossfade = defaults.double(forKey: Keys.crossfadeSeconds)
+        self.crossfadeSeconds = (savedCrossfade >= 0 && savedCrossfade <= 12) ? savedCrossfade : 0
+
+        if defaults.object(forKey: Keys.preloadNextTrack) == nil {
+            self.preloadNextTrack = true
+        } else {
+            self.preloadNextTrack = defaults.bool(forKey: Keys.preloadNextTrack)
         }
 
         self.hasGeniusToken = (KeychainStore.load(.geniusAccessToken) != nil)
@@ -160,6 +195,18 @@ final class SettingsStore: ObservableObject {
 
     func moveHomeWidgets(from source: IndexSet, to destination: Int) {
         homeWidgets.move(fromOffsets: source, toOffset: destination)
+    }
+
+    func isPlaylistHidden(_ playlist: YMPlaylist) -> Bool {
+        hiddenPlaylistIDs.contains(playlist.id)
+    }
+
+    func toggleHidePlaylist(_ playlist: YMPlaylist) {
+        if hiddenPlaylistIDs.contains(playlist.id) {
+            hiddenPlaylistIDs.remove(playlist.id)
+        } else {
+            hiddenPlaylistIDs.insert(playlist.id)
+        }
     }
 
     private func persistHomeWidgets() {

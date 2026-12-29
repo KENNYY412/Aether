@@ -1,6 +1,15 @@
 import CryptoKit
 import Foundation
 
+enum LyricsSourcePreference: String, CaseIterable, Identifiable, Sendable {
+    case auto = "Авто"
+    case lrclib = "LRCLIB"
+    case yandex = "Яндекс"
+    case genius = "Genius"
+
+    var id: String { rawValue }
+}
+
 actor YandexLyricsService {
     private static let lyricsSecret = "p93jhgh689SBReK6ghtw62"
     private let session: URLSession
@@ -12,50 +21,131 @@ actor YandexLyricsService {
         self.session = URLSession(configuration: config)
     }
 
-    func fetchLyrics(for track: YMTrack, token: String) async throws -> YMLyrics {
-        if let cached = cache[track.id] {
+    func fetchLyrics(
+        for track: YMTrack,
+        token: String,
+        source: LyricsSourcePreference = .auto,
+        geniusToken: String? = nil
+    ) async throws -> YMLyrics {
+        let cacheKey = "\(track.id)::\(source.rawValue)"
+        if let cached = cache[cacheKey] {
             return cached
         }
 
-        let ts = Int64(Date().timeIntervalSince1970)
-        let key = SymmetricKey(data: Data(Self.lyricsSecret.utf8))
-        let mac = HMAC<SHA256>.authenticationCode(for: Data("\(track.id)\(ts)".utf8), using: key)
-        let sign = Data(mac).base64EncodedString().trimmingCharacters(in: CharacterSet(charactersIn: "="))
+        switch source {
+        case .auto:
+            let result = try await fetchAuto(for: track, token: token, geniusToken: geniusToken)
+            cache[cacheKey] = result
+            return result
 
-        // 1. Try official Yandex synced LRC
-        if let yandexLRC = try? await fetchYandexLyrics(trackId: track.id, ts: ts, sign: sign, format: "LRC", token: token) {
-            cache[track.id] = yandexLRC
-            return yandexLRC
+        case .yandex:
+            guard !track.isExternal, !token.isEmpty else {
+                throw YMAPIError.emptyResult("Для внешних треков текст из Яндекса недоступен. Выберите LRCLIB или Genius.")
+            }
+            if let yandex = await fetchYandexAny(trackId: track.baseId, token: token) {
+                cache[cacheKey] = yandex
+                return yandex
+            }
+            throw YMAPIError.emptyResult("На Яндекс Музыке текст для этого трека не найден.")
+
+        case .lrclib:
+            if let lrclib = await fetchLRCLIB(track: track) {
+                cache[cacheKey] = lrclib
+                return lrclib
+            }
+            throw YMAPIError.emptyResult("В базе LRCLIB текст для этого трека не найден.")
+
+        case .genius:
+            guard let geniusToken, !geniusToken.isEmpty else {
+                throw YMAPIError.emptyResult("Добавьте Genius Client Access Token в Настройках, чтобы брать текст с Genius.")
+            }
+            let song = try await GeniusAPIService.shared.fetchSongForTrack(track, token: geniusToken)
+            guard !song.lyricsLines.isEmpty else {
+                throw YMAPIError.emptyResult("Не удалось извлечь текст со страницы Genius.")
+            }
+            let lines = song.lyricsLines.map { YMLyricLine(timeMs: 0, text: $0) }
+            let lyrics = YMLyrics(
+                trackId: track.id,
+                synced: false,
+                lines: lines,
+                writers: song.credits.filter { $0.role.lowercased().contains("writer") }.map { $0.name },
+                sourceLabel: "Genius"
+            )
+            cache[cacheKey] = lyrics
+            return lyrics
+        }
+    }
+
+    private func fetchAuto(for track: YMTrack, token: String, geniusToken: String?) async throws -> YMLyrics {
+        // 1. Official Yandex synced LRC (only for Yandex catalog tracks)
+        if !track.isExternal, !token.isEmpty {
+            let baseId = track.baseId
+            let ts = Int64(Date().timeIntervalSince1970)
+            let sign = Self.lyricsSign(trackId: baseId, ts: ts)
+            if let yandexLRC = try? await fetchYandexLyrics(trackId: baseId, ts: ts, sign: sign, format: "LRC", token: token) {
+                return yandexLRC
+            }
         }
 
-        // 2. Fallback to LRCLIB (prefer synced lyrics)
+        // 2. Fallback to LRCLIB (prefer synced)
         var plainFallback: YMLyrics?
         if let lrclib = await fetchLRCLIB(track: track) {
             if lrclib.synced {
-                cache[track.id] = lrclib
                 return lrclib
             }
             plainFallback = lrclib
         }
 
-        // 3. Fallback to official Yandex plain TEXT
-        if let yandexText = try? await fetchYandexLyrics(trackId: track.id, ts: ts, sign: sign, format: "TEXT", token: token) {
-            cache[track.id] = yandexText
-            return yandexText
-        }
-
-        // 4. Fallback to Yandex supplement endpoint
-        if let supplement = try? await fetchSupplementLyrics(trackId: track.id, token: token) {
-            cache[track.id] = supplement
-            return supplement
+        // 3. Official Yandex plain text & supplement
+        if !track.isExternal, !token.isEmpty {
+            let baseId = track.baseId
+            let ts = Int64(Date().timeIntervalSince1970)
+            let sign = Self.lyricsSign(trackId: baseId, ts: ts)
+            if let yandexText = try? await fetchYandexLyrics(trackId: baseId, ts: ts, sign: sign, format: "TEXT", token: token) {
+                return yandexText
+            }
+            if let supplement = try? await fetchSupplementLyrics(trackId: baseId, token: token) {
+                return supplement
+            }
         }
 
         if let plainFallback {
-            cache[track.id] = plainFallback
             return plainFallback
         }
 
+        // 4. Optional Genius fallback if user configured token
+        if let geniusToken, !geniusToken.isEmpty,
+           let song = try? await GeniusAPIService.shared.fetchSongForTrack(track, token: geniusToken),
+           !song.lyricsLines.isEmpty {
+            let lines = song.lyricsLines.map { YMLyricLine(timeMs: 0, text: $0) }
+            return YMLyrics(
+                trackId: track.id,
+                synced: false,
+                lines: lines,
+                writers: [],
+                sourceLabel: "Genius"
+            )
+        }
+
         throw YMAPIError.emptyResult("Для этого трека текст пока не найден.")
+    }
+
+    private func fetchYandexAny(trackId: String, token: String) async -> YMLyrics? {
+        let ts = Int64(Date().timeIntervalSince1970)
+        let sign = Self.lyricsSign(trackId: trackId, ts: ts)
+        if let lrc = try? await fetchYandexLyrics(trackId: trackId, ts: ts, sign: sign, format: "LRC", token: token) {
+            return lrc
+        }
+        if let text = try? await fetchYandexLyrics(trackId: trackId, ts: ts, sign: sign, format: "TEXT", token: token) {
+            return text
+        }
+        return try? await fetchSupplementLyrics(trackId: trackId, token: token)
+    }
+
+    private static func lyricsSign(trackId: String, ts: Int64) -> String {
+        let key = SymmetricKey(data: Data(Self.lyricsSecret.utf8))
+        let mac = HMAC<SHA256>.authenticationCode(for: Data("\(trackId)\(ts)".utf8), using: key)
+        return Data(mac).base64EncodedString().trimmingCharacters(in: CharacterSet(charactersIn: "="))
     }
 
     private func fetchYandexLyrics(
@@ -166,7 +256,6 @@ actor YandexLyricsService {
             return nil
         }
 
-        // Exact lookup first
         let exactURLStr = "https://lrclib.net/api/get?artist_name=\(YMURLHelper.encodeQueryComponent(artist))&track_name=\(YMURLHelper.encodeQueryComponent(title))&duration=\(durationSec)"
         if let json = await lrclibJSON(urlString: exactURLStr), let (text, _) = extractText(json) {
             let lines = LRCParser.parse(text)
@@ -181,7 +270,6 @@ actor YandexLyricsService {
             }
         }
 
-        // Search fallback
         let searchURLStr = "https://lrclib.net/api/search?artist_name=\(YMURLHelper.encodeQueryComponent(artist))&track_name=\(YMURLHelper.encodeQueryComponent(title))"
         if let list = await lrclibJSON(urlString: searchURLStr)?.arrayValue {
             var best: (delta: Int, synced: Bool, text: String)?

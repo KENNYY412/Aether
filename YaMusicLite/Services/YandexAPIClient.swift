@@ -469,6 +469,118 @@ actor YandexAPIClient {
         )
     }
 
+    func createPlaylist(uid: Int64, title: String) async throws -> YMPlaylist {
+        let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else {
+            throw YMAPIError.emptyResult("Введите название плейлиста")
+        }
+        let result = try await postForm(
+            path: "/users/\(uid)/playlists/create",
+            params: [("title", cleaned), ("visibility", "private")]
+        )
+        let node = result["result"] ?? result
+        guard let parsed = Self.parsePlaylist(node, fallbackUid: uid) else {
+            throw YMAPIError.decodingFailed("Не удалось создать плейлист")
+        }
+        return parsed
+    }
+
+    func renamePlaylist(uid: Int64, kind: Int64, title: String) async throws -> YMPlaylist {
+        let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else {
+            throw YMAPIError.emptyResult("Введите название плейлиста")
+        }
+        let result = try await postForm(
+            path: "/users/\(uid)/playlists/\(kind)/name",
+            params: [("value", cleaned)]
+        )
+        let node = result["result"] ?? result
+        if let parsed = Self.parsePlaylist(node, fallbackUid: uid) {
+            return parsed
+        }
+        return YMPlaylist(kind: kind, ownerUid: uid, title: cleaned, trackCount: 0, coverURL: nil, ownerName: nil)
+    }
+
+    func deletePlaylist(uid: Int64, kind: Int64) async throws {
+        let status = try await postFormStatus(path: "/users/\(uid)/playlists/\(kind)/delete", bodyString: "")
+        guard status < 300 else {
+            throw YMAPIError.httpStatus(status, "Не удалось удалить плейлист")
+        }
+    }
+
+    func playlistRemoveTrack(uid: Int64, kind: Int64, at index: Int) async throws {
+        let playlist = try await getResult(path: "/users/\(uid)/playlists/\(kind)")
+        guard let revision = playlist["revision"]?.intValue else {
+            throw YMAPIError.emptyResult("Не удалось получить ревизию плейлиста")
+        }
+        let diffObj: [[String: Any]] = [[
+            "op": "delete",
+            "from": index,
+            "to": index + 1
+        ]]
+        let diffData = try JSONSerialization.data(withJSONObject: diffObj)
+        let diffString = String(data: diffData, encoding: .utf8) ?? "[]"
+        _ = try await postForm(
+            path: "/users/\(uid)/playlists/\(kind)/change-relative",
+            params: [("diff", diffString), ("revision", String(revision))]
+        )
+    }
+
+    // MARK: - Liked Albums & Artists
+
+    func likedAlbums(uid: Int64) async throws -> [YMAlbumBrief] {
+        let result = try await getResult(path: "/users/\(uid)/likes/albums?rich=true")
+        let arr = result.arrayValue ?? []
+        var direct: [YMAlbumBrief] = []
+        var bareIds: [String] = []
+        for item in arr {
+            if let albumObj = item["album"], let parsed = Self.parseAlbumBrief(albumObj) {
+                direct.append(parsed)
+            } else if let parsed = Self.parseAlbumBrief(item), item["title"]?.strictString != nil {
+                direct.append(parsed)
+            } else if let id = item["id"]?.stringValue, !id.isEmpty {
+                bareIds.append(id)
+            }
+        }
+        if !direct.isEmpty || bareIds.isEmpty {
+            return direct
+        }
+        let joined = bareIds.prefix(100).joined(separator: ",")
+        let full = try await getResult(path: "/albums?album-ids=\(YMURLHelper.encodeQueryComponent(joined))")
+        return (full.arrayValue ?? []).compactMap(Self.parseAlbumBrief)
+    }
+
+    func likedArtists(uid: Int64) async throws -> [YMArtist] {
+        let result = try await getResult(path: "/users/\(uid)/likes/artists")
+        let arr = result.arrayValue ?? []
+        return arr.compactMap { item -> YMArtist? in
+            if let nested = item["artist"] {
+                return Self.parseArtist(nested)
+            }
+            return Self.parseArtist(item)
+        }
+    }
+
+    func setAlbumLike(uid: Int64, albumId: String, remove: Bool) async throws {
+        guard uid > 0 else { throw YMAPIError.unauthorized }
+        let action = remove ? "remove" : "add-multiple"
+        let body = "album-ids=\(YMURLHelper.encodeQueryComponent(albumId))"
+        let status = try await postFormStatus(path: "/users/\(uid)/likes/albums/\(action)", bodyString: body)
+        guard status < 300 else {
+            throw YMAPIError.httpStatus(status, "Не удалось обновить лайк альбома")
+        }
+    }
+
+    func setArtistLike(uid: Int64, artistId: String, remove: Bool) async throws {
+        guard uid > 0 else { throw YMAPIError.unauthorized }
+        let action = remove ? "remove" : "add-multiple"
+        let body = "artist-ids=\(YMURLHelper.encodeQueryComponent(artistId))"
+        let status = try await postFormStatus(path: "/users/\(uid)/likes/artists/\(action)", bodyString: body)
+        guard status < 300 else {
+            throw YMAPIError.httpStatus(status, "Не удалось обновить подписку на артиста")
+        }
+    }
+
     // MARK: - Search & Catalog
 
     func search(query: String) async throws -> YMSearchResult {
@@ -562,6 +674,40 @@ actor YandexAPIClient {
         let albumsCount = artistObj["counts"]?["directAlbums"]?.intValue
         let genres = (artistObj["genres"]?.arrayValue ?? []).compactMap { $0.strictString }
 
+        // Collect all high-res artist photos for the full-screen gallery viewer
+        var coverImages: [String] = []
+        var seenCoverURIs: Set<String> = []
+        func appendCover(_ rawURI: String?) {
+            guard let rawURI, !rawURI.isEmpty, seenCoverURIs.insert(rawURI).inserted,
+                  let full = YMURLHelper.coverURL(from: rawURI, size: "1000x1000") else { return }
+            coverImages.append(full)
+        }
+        appendCover(coverURI)
+        for item in result["allCovers"]?.arrayValue ?? [] {
+            appendCover(item["uri"]?.strictString)
+        }
+        for item in artistObj["covers"]?.arrayValue ?? [] {
+            appendCover(item["uri"]?.strictString)
+        }
+
+        // Parse official links & social networks
+        var links: [YMArtistLink] = []
+        var seenHrefs: Set<String> = []
+        for rawLink in artistObj["links"]?.arrayValue ?? [] {
+            guard let href = rawLink["href"]?.strictString, !href.isEmpty,
+                  seenHrefs.insert(href).inserted else { continue }
+            let linkTitle = rawLink["title"]?.strictString
+                ?? rawLink["socialNetwork"]?.strictString
+                ?? rawLink["type"]?.strictString
+                ?? "Ссылка"
+            links.append(YMArtistLink(
+                title: linkTitle,
+                href: href,
+                type: rawLink["type"]?.strictString,
+                socialNetwork: rawLink["socialNetwork"]?.strictString
+            ))
+        }
+
         let popularTracks = (result["popularTracks"]?.arrayValue ?? [])
             .prefix(30)
             .compactMap(Self.parseTrack)
@@ -580,12 +726,14 @@ actor YandexAPIClient {
             id: artistId,
             name: name,
             coverURL: YMURLHelper.coverURL(from: coverURI, size: "600x600"),
+            coverImages: coverImages,
             description: description,
             listeners: listeners,
             likes: likes,
             tracksCount: tracksCount,
             albumsCount: albumsCount,
             genres: genres,
+            links: links,
             popularTracks: Array(popularTracks),
             albums: albums
         )

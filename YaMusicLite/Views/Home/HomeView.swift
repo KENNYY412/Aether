@@ -37,6 +37,12 @@ struct HomeView: View {
                 switch route {
                 case .likedTracks:
                     LikedTracksView(path: $path)
+                case .likedAlbums:
+                    LikedAlbumsView(path: $path)
+                case .likedArtists:
+                    LikedArtistsView(path: $path)
+                case .stats:
+                    StatsView(path: $path)
                 case .playlist(let playlist):
                     PlaylistDetailView(playlist: playlist, path: $path)
                 case .album(let id, let title):
@@ -110,7 +116,7 @@ struct HomeView: View {
         case .recentTracks:
             recentTracksSection
         case .playlists:
-            if !appState.playlists.isEmpty {
+            if !appState.visiblePlaylists.isEmpty {
                 playlistsShelfSection
             }
         }
@@ -250,7 +256,7 @@ struct HomeView: View {
     // MARK: - 2. Quick Access 2x2 Grid (Spotify / Screenshot #7)
 
     private var quickAccessGridSection: some View {
-        let topPlaylists = Array(appState.playlists.prefix(3))
+        let topPlaylists = Array(appState.visiblePlaylists.prefix(3))
         let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
         return LazyVGrid(columns: cols, spacing: 10) {
@@ -437,7 +443,7 @@ struct HomeView: View {
             SectionHeaderView(title: "Мои плейлисты")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 14) {
-                    ForEach(appState.playlists.prefix(12)) { playlist in
+                    ForEach(appState.visiblePlaylists.prefix(12)) { playlist in
                         Button {
                             path.append(AppRoute.playlist(playlist))
                         } label: {

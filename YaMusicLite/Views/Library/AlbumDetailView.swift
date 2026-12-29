@@ -12,6 +12,7 @@ struct AlbumDetailView: View {
     @State private var detail: YMAlbumDetail?
     @State private var isLoading = true
     @State private var errorMessage: String?
+    @State private var showCoverViewer = false
 
     var body: some View {
         ScrollView {
@@ -30,6 +31,11 @@ struct AlbumDetailView: View {
                         CachedAsyncImage(urlString: detail.coverURL, cornerRadius: 16)
                             .frame(width: 200, height: 200)
                             .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+                            .onTapGesture {
+                                if detail.coverURL != nil {
+                                    showCoverViewer = true
+                                }
+                            }
 
                         Text(detail.title)
                             .font(.title2.bold())
@@ -100,6 +106,26 @@ struct AlbumDetailView: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(detail.tracks.isEmpty)
+
+                            let liked = appState.isAlbumLiked(detail.id)
+                            Button {
+                                let brief = YMAlbumBrief(
+                                    id: detail.id,
+                                    title: detail.title,
+                                    coverURL: detail.coverURL,
+                                    year: detail.year,
+                                    artistNames: detail.artists.map { $0.name }.joined(separator: ", ")
+                                )
+                                Task { await appState.toggleAlbumLike(brief) }
+                            } label: {
+                                Image(systemName: liked ? "heart.fill" : "heart")
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundStyle(liked ? settings.accentColor : Theme.foreground)
+                                    .frame(width: 46, height: 44)
+                                    .background(Theme.surface2)
+                                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.top, 8)
@@ -127,6 +153,11 @@ struct AlbumDetailView: View {
         .background(Theme.background.ignoresSafeArea())
         .navigationTitle(detail?.title ?? initialTitle ?? "Альбом")
         .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(isPresented: $showCoverViewer) {
+            if let cover = detail?.coverURL?.replacingOccurrences(of: "600x600", with: "1000x1000") {
+                FullScreenImageViewer(imageURLs: [cover], title: detail?.title)
+            }
+        }
         .task {
             await load()
         }

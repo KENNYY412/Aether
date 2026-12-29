@@ -16,6 +16,7 @@ struct LyricsSheetView: View {
     let track: YMTrack
 
     @State private var activeTab: LyricsTab = .lyrics
+    @State private var lyricsSource: LyricsSourcePreference = .auto
     @State private var lyrics: YMLyrics?
     @State private var lyricsError: String?
     @State private var isLoadingLyrics = false
@@ -61,11 +62,16 @@ struct LyricsSheetView: View {
         }
         .preferredColorScheme(.dark)
         .tint(settings.accentColor)
-        .task(id: activeTrack.id) {
-            await loadLyrics(for: activeTrack)
+        .task(id: "\(activeTrack.id)_\(lyricsSource.rawValue)") {
+            await loadLyrics(for: activeTrack, source: lyricsSource)
             if activeTab == .genius {
                 await loadGenius(for: activeTrack)
             }
+        }
+        .onChange(of: activeTrack.id) { _ in
+            lyricsSource = .auto
+            geniusSong = nil
+            geniusError = nil
         }
         .onChange(of: activeTab) { newTab in
             if newTab == .genius && geniusSong == nil && !isLoadingGenius {
@@ -78,32 +84,59 @@ struct LyricsSheetView: View {
 
     @ViewBuilder
     private var lyricsContent: some View {
-        if isLoadingLyrics {
-            VStack(spacing: 12) {
-                ProgressView().tint(settings.accentColor)
-                Text("Загружаем текст песни...")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.foregroundDim)
-            }
-        } else if let lyrics {
-            SyncedLyricsScrollView(
-                lyrics: lyrics,
-                progress: player.progress,
-                accentColor: settings.accentColor,
-                onSeek: { seconds in
-                    player.seek(to: seconds)
+        VStack(spacing: 0) {
+            // Manual lyrics provider switcher (Авто / LRCLIB / Яндекс / Genius)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(LyricsSourcePreference.allCases) { src in
+                        let selected = lyricsSource == src
+                        Button {
+                            lyricsSource = src
+                        } label: {
+                            Text(src.rawValue)
+                                .font(.caption.weight(selected ? .bold : .medium))
+                                .foregroundStyle(selected ? settings.accentForegroundColor : Theme.foregroundDim)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(selected ? settings.accentColor : Theme.surface2)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-            )
-        } else {
-            VStack(spacing: 12) {
-                Image(systemName: "text.alignleft")
-                    .font(.largeTitle)
-                    .foregroundStyle(Theme.foregroundFaint)
-                Text(lyricsError ?? "Текст недоступен")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.foregroundDim)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            }
+
+            if isLoadingLyrics {
+                VStack(spacing: 12) {
+                    ProgressView().tint(settings.accentColor)
+                    Text("Загружаем текст (\(lyricsSource.rawValue))...")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.foregroundDim)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let lyrics {
+                SyncedLyricsScrollView(
+                    lyrics: lyrics,
+                    progress: player.progress,
+                    accentColor: settings.accentColor,
+                    onSeek: { seconds in
+                        player.seek(to: seconds)
+                    }
+                )
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: "text.alignleft")
+                        .font(.largeTitle)
+                        .foregroundStyle(Theme.foregroundFaint)
+                    Text(lyricsError ?? "Текст недоступен")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.foregroundDim)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
@@ -285,16 +318,20 @@ struct LyricsSheetView: View {
 
     // MARK: - Loaders
 
-    private func loadLyrics(for target: YMTrack) async {
+    private func loadLyrics(for target: YMTrack, source: LyricsSourcePreference) async {
         isLoadingLyrics = true
         lyricsError = nil
         lyrics = nil
-        geniusSong = nil
-        geniusError = nil
 
         let token = await appState.api.currentToken()
+        let geniusTok = settings.geniusToken
         do {
-            let fetched = try await appState.lyricsService.fetchLyrics(for: target, token: token)
+            let fetched = try await appState.lyricsService.fetchLyrics(
+                for: target,
+                token: token,
+                source: source,
+                geniusToken: geniusTok
+            )
             guard activeTrack.id == target.id else { return }
             lyrics = fetched
         } catch {

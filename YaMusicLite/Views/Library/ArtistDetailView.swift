@@ -12,6 +12,7 @@ struct ArtistDetailView: View {
     @State private var detail: YMArtistDetail?
     @State private var isLoading = true
     @State private var errorMessage: String?
+    @State private var showPhotoViewer = false
 
     var body: some View {
         ScrollView {
@@ -29,9 +30,29 @@ struct ArtistDetailView: View {
                         .padding(.top, 40)
                 } else if let detail {
                     VStack(spacing: 12) {
-                        CachedAsyncImage(urlString: detail.coverURL, cornerRadius: 80, placeholderIcon: "person.fill")
-                            .frame(width: 156, height: 156)
-                            .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+                        ZStack(alignment: .bottomTrailing) {
+                            CachedAsyncImage(urlString: detail.coverURL, cornerRadius: 80, placeholderIcon: "person.fill")
+                                .frame(width: 156, height: 156)
+                                .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+
+                            if detail.coverImages.count > 1 {
+                                Text("\(detail.coverImages.count) фото")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.black.opacity(0.7))
+                                    .overlay(Capsule().stroke(Color.white.opacity(0.2), lineWidth: 0.7))
+                                    .clipShape(Capsule())
+                                    .offset(x: -4, y: -4)
+                            }
+                        }
+                        .contentShape(Circle())
+                        .onTapGesture {
+                            if !detail.coverImages.isEmpty || detail.coverURL != nil {
+                                showPhotoViewer = true
+                            }
+                        }
 
                         Text(detail.name)
                             .font(.title2.bold())
@@ -92,6 +113,45 @@ struct ArtistDetailView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
                             }
                             .buttonStyle(.plain)
+
+                            let liked = appState.isArtistLiked(detail.id)
+                            Button {
+                                let artistModel = YMArtist(id: detail.id, name: detail.name, coverURL: detail.coverURL)
+                                Task { await appState.toggleArtistLike(artistModel) }
+                            } label: {
+                                Image(systemName: liked ? "heart.fill" : "heart")
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundStyle(liked ? settings.accentColor : Theme.foreground)
+                                    .frame(width: 46, height: 44)
+                                    .background(Theme.surface2)
+                                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if !detail.links.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(detail.links) { link in
+                                        if let url = URL(string: link.href) {
+                                            Link(destination: url) {
+                                                HStack(spacing: 5) {
+                                                    Image(systemName: iconForArtistLink(link))
+                                                        .font(.caption2)
+                                                    Text(labelForArtistLink(link))
+                                                        .font(.caption.weight(.medium))
+                                                }
+                                                .foregroundStyle(Theme.foreground)
+                                                .padding(.horizontal, 11)
+                                                .padding(.vertical, 6)
+                                                .background(Theme.surface)
+                                                .overlay(Capsule().stroke(Theme.line, lineWidth: 0.9))
+                                                .clipShape(Capsule())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -180,9 +240,37 @@ struct ArtistDetailView: View {
         .background(Theme.background.ignoresSafeArea())
         .navigationTitle(detail?.name ?? initialName ?? "Артист")
         .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(isPresented: $showPhotoViewer) {
+            let photos: [String] = {
+                if let imgs = detail?.coverImages, !imgs.isEmpty { return imgs }
+                if let single = detail?.coverURL { return [single] }
+                return []
+            }()
+            FullScreenImageViewer(imageURLs: photos, title: detail?.name)
+        }
         .task {
             await load()
         }
+    }
+
+    private func iconForArtistLink(_ link: YMArtistLink) -> String {
+        let lower = (link.socialNetwork ?? link.href).lowercased()
+        if lower.contains("youtube") || lower.contains("youtu.be") { return "play.rectangle.fill" }
+        if lower.contains("telegram") || lower.contains("t.me") { return "paperplane.fill" }
+        if lower.contains("vk") { return "bubble.left.and.bubble.right.fill" }
+        if lower.contains("wiki") { return "book.fill" }
+        return "link"
+    }
+
+    private func labelForArtistLink(_ link: YMArtistLink) -> String {
+        let lower = (link.socialNetwork ?? link.title).lowercased()
+        if lower.contains("vk") { return "VK" }
+        if lower.contains("telegram") { return "Telegram" }
+        if lower.contains("youtube") { return "YouTube" }
+        if lower.contains("tiktok") { return "TikTok" }
+        if lower.contains("twitter") || lower == "x" { return "X" }
+        if lower.contains("wikipedia") { return "Википедия" }
+        return link.title
     }
 
     private func statsString(for artist: YMArtistDetail) -> String? {

@@ -11,6 +11,7 @@ struct TrackRowView: View {
     let onTap: () -> Void
     var onOpenArtist: ((YMArtist) -> Void)? = nil
     var onOpenAlbum: ((String, String?) -> Void)? = nil
+    var onRemoveFromPlaylist: (() -> Void)? = nil
 
     private var isCurrent: Bool {
         player.currentTrack?.id == track.id
@@ -48,7 +49,17 @@ struct TrackRowView: View {
                     .lineLimit(1)
 
                 HStack(spacing: 6) {
-                    if appState.hasUncensoredVersion(track) {
+                    if let extLabel = track.externalSourceLabel {
+                        let isYT = track.id.hasPrefix("yt:")
+                        Text(extLabel)
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(isYT ? Color(hex: 0xFF5A5F) : Color(hex: 0xFF7A29))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background((isYT ? Color(hex: 0xFF5A5F) : Color(hex: 0xFF7A29)).opacity(0.16))
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .fixedSize()
+                    } else if appState.hasUncensoredVersion(track) {
                         Text("без цензуры")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(Theme.censorForeground)
@@ -72,15 +83,17 @@ struct TrackRowView: View {
 
             Spacer(minLength: 8)
 
-            Button {
-                Task { await appState.toggleLike(track) }
-            } label: {
-                Image(systemName: appState.isLiked(track) ? "heart.fill" : "heart")
-                    .font(.system(size: 15))
-                    .foregroundStyle(appState.isLiked(track) ? settings.accentColor : Theme.foregroundFaint)
-                    .frame(width: 32, height: 32)
+            if !track.isExternal {
+                Button {
+                    Task { await appState.toggleLike(track) }
+                } label: {
+                    Image(systemName: appState.isLiked(track) ? "heart.fill" : "heart")
+                        .font(.system(size: 15))
+                        .foregroundStyle(appState.isLiked(track) ? settings.accentColor : Theme.foregroundFaint)
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
 
             Text(track.formattedDuration)
                 .font(.caption.monospacedDigit())
@@ -114,13 +127,23 @@ struct TrackRowView: View {
                 Label("В конец очереди", systemImage: "text.append")
             }
 
-            Button {
-                Task { await appState.toggleLike(track) }
-            } label: {
-                Label(
-                    appState.isLiked(track) ? "Убрать из любимого" : "Мне нравится",
-                    systemImage: appState.isLiked(track) ? "heart.slash" : "heart"
-                )
+            if !track.isExternal {
+                Button {
+                    Task { await appState.toggleLike(track) }
+                } label: {
+                    Label(
+                        appState.isLiked(track) ? "Убрать из любимого" : "Мне нравится",
+                        systemImage: appState.isLiked(track) ? "heart.slash" : "heart"
+                    )
+                }
+            }
+
+            if let onRemoveFromPlaylist {
+                Button(role: .destructive) {
+                    onRemoveFromPlaylist()
+                } label: {
+                    Label("Убрать из плейлиста", systemImage: "minus.circle")
+                }
             }
 
             if let onOpenArtist {
@@ -153,10 +176,12 @@ struct TrackRowView: View {
                 }
             }
 
-            Button(role: .destructive) {
-                Task { await appState.dislikeTrack(track) }
-            } label: {
-                Label("Не нравится", systemImage: "hand.thumbsdown")
+            if !track.isExternal {
+                Button(role: .destructive) {
+                    Task { await appState.dislikeTrack(track) }
+                } label: {
+                    Label("Не нравится", systemImage: "hand.thumbsdown")
+                }
             }
         }
     }

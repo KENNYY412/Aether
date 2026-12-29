@@ -1,5 +1,12 @@
 import SwiftUI
 
+private enum SearchMode: String, CaseIterable, Identifiable {
+    case yandex = "Яндекс Музыка"
+    case external = "SoundCloud + YouTube"
+
+    var id: String { rawValue }
+}
+
 private enum SearchFilter: String, CaseIterable, Identifiable {
     case all = "Все"
     case tracks = "Треки"
@@ -17,12 +24,24 @@ struct SearchView: View {
 
     @State private var path = NavigationPath()
     @State private var query = ""
+    @State private var mode: SearchMode = .yandex
     @State private var filter: SearchFilter = .all
+    @State private var externalFilter: ExternalAudioService.SourceFilter = .all
+
     @State private var result: YMSearchResult = .empty
+    @State private var externalBundle = ExternalAudioService.SearchBundle(soundcloud: [], youtube: [])
     @State private var suggestions: [String] = []
     @State private var isSearching = false
     @State private var errorMessage: String?
     @State private var searchTask: Task<Void, Never>?
+
+    private var visibleExternalTracks: [YMTrack] {
+        switch externalFilter {
+        case .all: return externalBundle.all
+        case .soundcloud: return externalBundle.soundcloud
+        case .youtube: return externalBundle.youtube
+        }
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -30,11 +49,25 @@ struct SearchView: View {
                 searchBar
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 8)
+
+                Picker("Источник поиска", selection: $mode) {
+                    ForEach(SearchMode.allCases) { item in
+                        Text(item.rawValue).tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
 
                 if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    filterChips
-                        .padding(.bottom, 8)
+                    if mode == .yandex {
+                        filterChips
+                            .padding(.bottom, 8)
+                    } else {
+                        externalFilterChips
+                            .padding(.bottom, 8)
+                    }
                 }
 
                 ScrollView {
@@ -42,7 +75,7 @@ struct SearchView: View {
                         if isSearching {
                             HStack(spacing: 10) {
                                 ProgressView().tint(settings.accentColor)
-                                Text("Ищем...")
+                                Text(mode == .yandex ? "Ищем в Яндекс Музыке..." : "Ищем на SoundCloud и YouTube...")
                                     .font(.subheadline)
                                     .foregroundStyle(Theme.foregroundDim)
                             }
@@ -56,23 +89,40 @@ struct SearchView: View {
                                 .padding(.top, 40)
                         } else if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             emptyQueryView
+                        } else if mode == .external {
+                            externalResultsContent
                         } else if result.isEmpty {
                             if !suggestions.isEmpty {
                                 suggestionsRow
                             }
-                            VStack(spacing: 10) {
+                            VStack(spacing: 12) {
                                 Image(systemName: "magnifyingglass")
                                     .font(.largeTitle)
                                     .foregroundStyle(Theme.foregroundFaint)
-                                Text("Ничего не найдено")
+                                Text("В Яндекс Музыке ничего не найдено")
                                     .font(.headline)
                                     .foregroundStyle(Theme.foreground)
-                                Text("Попробуйте другой запрос")
+                                Text("Если трек удалён с Яндекса, попробуй внешний поиск")
                                     .font(.subheadline)
                                     .foregroundStyle(Theme.foregroundDim)
+                                    .multilineTextAlignment(.center)
+
+                                Button {
+                                    mode = .external
+                                } label: {
+                                    Label("Искать на SoundCloud и YouTube", systemImage: "globe")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(settings.accentForegroundColor)
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 10)
+                                        .background(settings.accentColor)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.top, 4)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.top, 56)
+                            .padding(.top, 48)
                         } else {
                             if !suggestions.isEmpty && filter == .all {
                                 suggestionsRow
@@ -99,6 +149,12 @@ struct SearchView: View {
                 switch route {
                 case .likedTracks:
                     LikedTracksView(path: $path)
+                case .likedAlbums:
+                    LikedAlbumsView(path: $path)
+                case .likedArtists:
+                    LikedArtistsView(path: $path)
+                case .stats:
+                    StatsView(path: $path)
                 case .playlist(let playlist):
                     PlaylistDetailView(playlist: playlist, path: $path)
                 case .album(let id, let title):
@@ -113,6 +169,11 @@ struct SearchView: View {
         .onChange(of: query) { newQuery in
             scheduleDebouncedSearch(for: newQuery)
         }
+        .onChange(of: mode) { _ in
+            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                scheduleDebouncedSearch(for: query, immediate: true)
+            }
+        }
     }
 
     private var searchBar: some View {
@@ -120,19 +181,23 @@ struct SearchView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(Theme.foregroundFaint)
 
-            TextField("Треки, артисты, альбомы, плейлисты", text: $query)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .foregroundStyle(Theme.foreground)
-                .onSubmit {
-                    scheduleDebouncedSearch(for: query, immediate: true)
-                }
+            TextField(
+                mode == .yandex ? "Треки, артисты, альбомы, плейлисты" : "Найти удалённый трек (SC / YT)",
+                text: $query
+            )
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .submitLabel(.search)
+            .foregroundStyle(Theme.foreground)
+            .onSubmit {
+                scheduleDebouncedSearch(for: query, immediate: true)
+            }
 
             if !query.isEmpty {
                 Button {
                     query = ""
                     result = .empty
+                    externalBundle = ExternalAudioService.SearchBundle(soundcloud: [], youtube: [])
                     suggestions = []
                     errorMessage = nil
                 } label: {
@@ -178,6 +243,39 @@ struct SearchView: View {
         }
     }
 
+    private var externalFilterChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(ExternalAudioService.SourceFilter.allCases) { item in
+                    let isSelected = externalFilter == item
+                    let count: Int = {
+                        switch item {
+                        case .all: return externalBundle.all.count
+                        case .soundcloud: return externalBundle.soundcloud.count
+                        case .youtube: return externalBundle.youtube.count
+                        }
+                    }()
+                    Button {
+                        externalFilter = item
+                    } label: {
+                        Text(count > 0 ? "\(item.rawValue) (\(count))" : item.rawValue)
+                            .font(.caption.weight(isSelected ? .bold : .medium))
+                            .foregroundStyle(isSelected ? settings.accentForegroundColor : Theme.foreground)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(isSelected ? settings.accentColor : Theme.surface)
+                            .overlay(
+                                Capsule().stroke(isSelected ? Color.clear : Theme.line, lineWidth: 1)
+                            )
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
     private var suggestionsRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -201,20 +299,56 @@ struct SearchView: View {
 
     private var emptyQueryView: some View {
         VStack(spacing: 12) {
-            Image(systemName: "music.quarternote.3")
+            Image(systemName: mode == .yandex ? "music.quarternote.3" : "globe")
                 .font(.system(size: 40))
                 .foregroundStyle(Theme.foregroundFaint)
-            Text("Начните вводить запрос")
+            Text(mode == .yandex ? "Начните вводить запрос" : "Поиск удалённых треков")
                 .font(.headline)
                 .foregroundStyle(Theme.foreground)
-            Text("Поиск работает по трекам, альбомам, артистам и плейлистам Яндекс Музыки")
-                .font(.subheadline)
-                .foregroundStyle(Theme.foregroundDim)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
+            Text(
+                mode == .yandex
+                    ? "Поиск работает по трекам, альбомам, артистам и плейлистам Яндекс Музыки"
+                    : "Параллельный поиск по SoundCloud и YouTube - находит треки, удалённые из Яндекс Музыки"
+            )
+            .font(.subheadline)
+            .foregroundStyle(Theme.foregroundDim)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 64)
+        .padding(.top, 56)
+    }
+
+    @ViewBuilder
+    private var externalResultsContent: some View {
+        if visibleExternalTracks.isEmpty {
+            VStack(spacing: 10) {
+                Image(systemName: "waveform.slash")
+                    .font(.largeTitle)
+                    .foregroundStyle(Theme.foregroundFaint)
+                Text("На SoundCloud и YouTube ничего не найдено")
+                    .font(.headline)
+                    .foregroundStyle(Theme.foreground)
+                    .multilineTextAlignment(.center)
+                Text("Попробуй уточнить запрос или включить VPN, если провайдер режет доступ")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.foregroundDim)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 52)
+        } else {
+            LazyVStack(spacing: 2) {
+                ForEach(Array(visibleExternalTracks.enumerated()), id: \.offset) { idx, track in
+                    TrackRowView(
+                        track: track,
+                        onTap: {
+                            Task { await player.play(tracks: visibleExternalTracks, startIndex: idx) }
+                        }
+                    )
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -225,7 +359,7 @@ struct SearchView: View {
                 SectionHeaderView(title: "Треки")
                 let visibleTracks = filter == .all ? Array(result.tracks.prefix(8)) : result.tracks
                 LazyVStack(spacing: 2) {
-                    ForEach(Array(visibleTracks.enumerated()), id: \.element.id) { idx, track in
+                    ForEach(Array(visibleTracks.enumerated()), id: \.offset) { idx, track in
                         TrackRowView(
                             track: track,
                             onTap: {
@@ -384,11 +518,13 @@ struct SearchView: View {
         guard !trimmed.isEmpty else {
             isSearching = false
             result = .empty
+            externalBundle = ExternalAudioService.SearchBundle(soundcloud: [], youtube: [])
             suggestions = []
             errorMessage = nil
             return
         }
 
+        let currentMode = mode
         searchTask = Task {
             if !immediate {
                 try? await Task.sleep(nanoseconds: 350_000_000)
@@ -396,6 +532,15 @@ struct SearchView: View {
             guard !Task.isCancelled else { return }
             isSearching = true
             errorMessage = nil
+
+            if currentMode == .external {
+                let bundle = await ExternalAudioService.shared.search(query: trimmed)
+                guard !Task.isCancelled else { return }
+                externalBundle = bundle
+                isSearching = false
+                return
+            }
+
             do {
                 async let searchReq = appState.api.search(query: trimmed)
                 async let suggestReq = try? appState.api.searchSuggest(part: trimmed)

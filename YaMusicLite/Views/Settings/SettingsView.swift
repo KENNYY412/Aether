@@ -102,13 +102,44 @@ struct SettingsView: View {
                 }
 
                 // Playback & Audio Quality
-                Section("Звук и качество") {
+                Section("Звук и воспроизведение") {
                     Picker("Качество потока", selection: $settings.audioQuality) {
                         ForEach(YMAudioQuality.allCases) { quality in
                             Text(quality.title).tag(quality)
                         }
                     }
                     .foregroundStyle(Theme.foreground)
+                    .listRowBackground(Theme.surface)
+
+                    Picker("Скорость воспроизведения", selection: Binding(
+                        get: { settings.playbackSpeed },
+                        set: { player.applyPlaybackSpeed($0) }
+                    )) {
+                        ForEach(SettingsStore.speedOptions, id: \.self) { speed in
+                            Text(String(format: "%.2gx", speed)).tag(speed)
+                        }
+                    }
+                    .foregroundStyle(Theme.foreground)
+                    .listRowBackground(Theme.surface)
+
+                    Picker("Кроссфейд между треками", selection: $settings.crossfadeSeconds) {
+                        ForEach(SettingsStore.crossfadeOptions, id: \.self) { sec in
+                            Text(sec == 0 ? "Выкл" : "\(Int(sec)) сек").tag(sec)
+                        }
+                    }
+                    .foregroundStyle(Theme.foreground)
+                    .listRowBackground(Theme.surface)
+
+                    Toggle(isOn: $settings.preloadNextTrack) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Предзагрузка следующего трека")
+                                .foregroundStyle(Theme.foreground)
+                            Text("Готовит следующий трек заранее для мгновенного перехода")
+                                .font(.caption)
+                                .foregroundStyle(Theme.foregroundDim)
+                        }
+                    }
+                    .tint(settings.accentColor)
                     .listRowBackground(Theme.surface)
                 }
 

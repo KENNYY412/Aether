@@ -82,8 +82,17 @@ final class AudioPlayerService: ObservableObject {
     private var isExtendingWave = false
 
     private var sleepTimerTask: Task<Void, Never>?
+    private var preloadTask: Task<Void, Never>?
+    private var outgoingPlayer: AVPlayer?
+    private var crossfadeTask: Task<Void, Never>?
+    private var isCrossfading = false
     private var currentArtworkImage: UIImage?
     private var currentArtworkTrackId: String?
+
+    // Listening stats tracking for the currently playing track
+    private var statsTrack: YMTrack?
+    private var statsAccumulatedSeconds: Double = 0
+    private var statsPlayRecorded: Bool = false
 
     init(api: YandexAPIClient, settings: SettingsStore) {
         self.api = api
@@ -99,6 +108,9 @@ final class AudioPlayerService: ObservableObject {
 
     deinit {
         itemStatusCancellable?.cancel()
+        preloadTask?.cancel()
+        crossfadeTask?.cancel()
+        outgoingPlayer?.pause()
         if let token = timeObserverToken {
             avPlayer.removeTimeObserver(token)
         }
@@ -200,6 +212,46 @@ final class AudioPlayerService: ObservableObject {
                     if abs(self.progress.duration - itemDur) > 0.5 {
                         self.progress.duration = itemDur
                         self.updateNowPlayingInfo()
+                    }
+                }
+
+                // Accumulate listening stats
+                if self.isPlaying, let track = self.currentTrack {
+                    if self.statsTrack?.id != track.id {
+                        self.flushListeningStats()
+                        self.statsTrack = track
+                        self.statsAccumulatedSeconds = 0
+                        self.statsPlayRecorded = false
+                    }
+                    self.statsAccumulatedSeconds += 0.25
+                    let dur = max(self.progress.duration, track.durationSeconds)
+                    let playThreshold = min(30.0, max(12.0, dur * 0.4))
+                    if !self.statsPlayRecorded && self.statsAccumulatedSeconds >= playThreshold {
+                        self.statsPlayRecorded = true
+                        ListeningStatsStore.shared.recordListen(
+                            track: track,
+                            listenedSeconds: self.statsAccumulatedSeconds,
+                            countAsPlay: true
+                        )
+                        self.statsAccumulatedSeconds = 0
+                    }
+                }
+
+                // Trigger smooth crossfade before track end when configured
+                let xf = self.settings.crossfadeSeconds
+                if xf > 0,
+                   self.isPlaying,
+                   !self.isCrossfading,
+                   self.repeatMode != .one,
+                   self.sleepTimerOption != .endOfTrack {
+                    let dur = self.progress.duration
+                    let remaining = dur - secs
+                    let hasNext = (self.currentIndex + 1 < self.queue.count) || self.isWave || self.repeatMode == .all
+                    if dur > (xf * 2 + 4), remaining > 0.3, remaining <= xf, hasNext {
+                        self.isCrossfading = true
+                        Task { [weak self] in
+                            await self?.next(autoFinished: true, withCrossfade: true)
+                        }
                     }
                 }
             }
@@ -432,11 +484,23 @@ final class AudioPlayerService: ObservableObject {
         }
         activateAudioSession()
         avPlayer.play()
+        avPlayer.rate = settings.playbackSpeed
         isPlaying = true
         updateNowPlayingInfo()
     }
 
+    func applyPlaybackSpeed(_ speed: Float) {
+        let clamped = max(0.5, min(2.0, speed))
+        settings.playbackSpeed = clamped
+        if isPlaying {
+            avPlayer.rate = clamped
+        }
+        updateNowPlayingInfo()
+    }
+
     func pause() {
+        flushListeningStats()
+        cancelCrossfade()
         avPlayer.pause()
         isPlaying = false
         persistSession()
@@ -444,6 +508,9 @@ final class AudioPlayerService: ObservableObject {
     }
 
     func stopAndClear() {
+        flushListeningStats()
+        cancelCrossfade()
+        preloadTask?.cancel()
         loadGeneration &+= 1
         itemStatusCancellable?.cancel()
         itemStatusCancellable = nil
@@ -489,14 +556,15 @@ final class AudioPlayerService: ObservableObject {
         }
     }
 
-    func next(autoFinished: Bool = false) async {
+    func next(autoFinished: Bool = false, withCrossfade: Bool = false) async {
         if autoFinished && repeatMode == .one {
+            isCrossfading = false
             seek(to: 0)
             play()
             return
         }
 
-        if isWave, let current = currentTrack {
+        if isWave, let current = currentTrack, !current.isExternal {
             let played = progress.currentTime
             let sid = stationId
             let bid = waveBatchId
@@ -517,16 +585,17 @@ final class AudioPlayerService: ObservableObject {
 
         if currentIndex + 1 < queue.count {
             currentIndex += 1
-            await loadCurrentTrack(autoplay: true, startAt: 0)
+            await loadCurrentTrack(autoplay: true, startAt: 0, useCrossfade: withCrossfade)
             return
         }
 
         if !queue.isEmpty && repeatMode == .all {
             currentIndex = 0
-            await loadCurrentTrack(autoplay: true, startAt: 0)
+            await loadCurrentTrack(autoplay: true, startAt: 0, useCrossfade: withCrossfade)
             return
         }
 
+        isCrossfading = false
         pause()
         seek(to: 0)
     }
@@ -729,8 +798,20 @@ final class AudioPlayerService: ObservableObject {
 
     // MARK: - Core Loading Pipeline
 
-    private func loadCurrentTrack(autoplay: Bool, startAt: Double, forceOriginalStream: Bool = false) async {
+    private func loadCurrentTrack(
+        autoplay: Bool,
+        startAt: Double,
+        forceOriginalStream: Bool = false,
+        useCrossfade: Bool = false
+    ) async {
         guard let track = currentTrack else { return }
+
+        flushListeningStats()
+        preloadTask?.cancel()
+        preloadTask = nil
+        if !useCrossfade {
+            cancelCrossfade()
+        }
 
         loadGeneration &+= 1
         let gen = loadGeneration
@@ -743,6 +824,26 @@ final class AudioPlayerService: ObservableObject {
         progress.currentTime = startAt
         progress.duration = track.durationSeconds
         currentStreamInfo = nil
+
+        // 0. External tracks (SoundCloud / YouTube) bypass Yandex auth/censor/AI filter
+        if track.isExternal {
+            isCensorAvailableForCurrent = false
+            do {
+                let extInfo = try await ExternalAudioService.shared.resolveStream(for: track)
+                guard gen == loadGeneration else { return }
+                let asset = AVURLAsset(url: extInfo.url)
+                let item = AVPlayerItem(asset: asset)
+                item.audioTimePitchAlgorithm = .timeDomain
+                startPreparedItem(item, info: extInfo, track: track, generation: gen, autoplay: autoplay, useCrossfade: useCrossfade)
+            } catch {
+                guard gen == loadGeneration else { return }
+                isCrossfading = false
+                isLoadingTrack = false
+                isPlaying = false
+                errorMessage = error.localizedDescription
+            }
+            return
+        }
 
         // Run AI filter check concurrently in the background so slopless.art latency never stalls playback start.
         if settings.aiTrackAction != .none && autoplay && !forceOriginalStream {
@@ -761,6 +862,7 @@ final class AudioPlayerService: ObservableObject {
 
         let token = await api.currentToken()
         guard !token.isEmpty else {
+            isCrossfading = false
             isLoadingTrack = false
             errorMessage = YMAPIError.missingToken.localizedDescription
             return
@@ -865,55 +967,201 @@ final class AudioPlayerService: ObservableObject {
             }
 
             guard gen == loadGeneration, let finalItem = playerItem, let finalInfo = resolvedInfo else { return }
-
-            currentStreamInfo = finalInfo
-            observeCurrentItemStatus(
-                finalItem,
-                generation: gen,
-                track: track,
-                isCensorReplaced: finalInfo.isCensorReplaced,
-                autoplay: autoplay
-            )
-            avPlayer.replaceCurrentItem(with: finalItem)
-
-            if autoplay {
-                activateAudioSession()
-                avPlayer.play()
-                isPlaying = true
-            } else {
-                avPlayer.pause()
-                isPlaying = false
-            }
-
-            isLoadingTrack = false
-            recordRecentTrack(track)
-            persistSession()
-            updateNowPlayingInfo()
-            loadArtworkForNowPlaying(track: track)
-
-            if isWave && autoplay {
-                let sid = stationId
-                let bid = waveBatchId
-                Task {
-                    await api.sendWaveFeedback(
-                        station: sid,
-                        type: "trackStarted",
-                        trackId: track.id,
-                        batchId: bid
-                    )
-                }
-                if currentIndex >= queue.count - 2 {
-                    Task { [weak self] in
-                        await self?.extendWave()
-                    }
-                }
-            }
+            finalItem.audioTimePitchAlgorithm = .timeDomain
+            startPreparedItem(finalItem, info: finalInfo, track: track, generation: gen, autoplay: autoplay, useCrossfade: useCrossfade)
         } catch {
             guard gen == loadGeneration else { return }
+            isCrossfading = false
             isLoadingTrack = false
             isPlaying = false
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func startPreparedItem(
+        _ finalItem: AVPlayerItem,
+        info finalInfo: YMStreamInfo,
+        track: YMTrack,
+        generation gen: UInt64,
+        autoplay: Bool,
+        useCrossfade: Bool
+    ) {
+        let fadeDuration = useCrossfade ? settings.crossfadeSeconds : 0
+        var oldItemForFade: AVPlayerItem?
+        if fadeDuration > 0, autoplay, let existing = avPlayer.currentItem {
+            oldItemForFade = existing
+            avPlayer.replaceCurrentItem(with: nil)
+        }
+
+        currentStreamInfo = finalInfo
+        observeCurrentItemStatus(
+            finalItem,
+            generation: gen,
+            track: track,
+            isCensorReplaced: finalInfo.isCensorReplaced,
+            autoplay: autoplay
+        )
+        avPlayer.replaceCurrentItem(with: finalItem)
+
+        if autoplay {
+            activateAudioSession()
+            if fadeDuration > 0, let oldItem = oldItemForFade {
+                runCrossfade(outgoingItem: oldItem, duration: fadeDuration)
+            } else {
+                avPlayer.volume = 1.0
+                avPlayer.play()
+                avPlayer.rate = settings.playbackSpeed
+            }
+            isPlaying = true
+        } else {
+            avPlayer.volume = 1.0
+            avPlayer.pause()
+            isPlaying = false
+        }
+
+        statsTrack = track
+        statsAccumulatedSeconds = 0
+        statsPlayRecorded = false
+
+        isLoadingTrack = false
+        recordRecentTrack(track)
+        persistSession()
+        updateNowPlayingInfo()
+        loadArtworkForNowPlaying(track: track)
+        scheduleNextTrackPreload(generation: gen)
+
+        if isWave && autoplay && !track.isExternal {
+            let sid = stationId
+            let bid = waveBatchId
+            Task {
+                await api.sendWaveFeedback(
+                    station: sid,
+                    type: "trackStarted",
+                    trackId: track.id,
+                    batchId: bid
+                )
+            }
+            if currentIndex >= queue.count - 2 {
+                Task { [weak self] in
+                    await self?.extendWave()
+                }
+            }
+        }
+    }
+
+    private func runCrossfade(outgoingItem: AVPlayerItem, duration: Double) {
+        cancelCrossfade()
+        isCrossfading = true
+
+        let out = AVPlayer(playerItem: outgoingItem)
+        out.volume = 1.0
+        out.play()
+        out.rate = settings.playbackSpeed
+        outgoingPlayer = out
+
+        avPlayer.volume = 0.0
+        avPlayer.play()
+        avPlayer.rate = settings.playbackSpeed
+
+        let steps = 20
+        let stepNs = UInt64(max(0.05, duration / Double(steps)) * 1_000_000_000)
+
+        crossfadeTask = Task { [weak self] in
+            for step in 1...steps {
+                try? await Task.sleep(nanoseconds: stepNs)
+                guard let self, !Task.isCancelled else { return }
+                let fraction = Float(step) / Float(steps)
+                self.avPlayer.volume = fraction
+                self.outgoingPlayer?.volume = max(0, 1.0 - fraction)
+            }
+            guard let self else { return }
+            self.outgoingPlayer?.pause()
+            self.outgoingPlayer?.replaceCurrentItem(with: nil)
+            self.outgoingPlayer = nil
+            self.avPlayer.volume = 1.0
+            self.isCrossfading = false
+        }
+    }
+
+    private func cancelCrossfade() {
+        crossfadeTask?.cancel()
+        crossfadeTask = nil
+        outgoingPlayer?.pause()
+        outgoingPlayer?.replaceCurrentItem(with: nil)
+        outgoingPlayer = nil
+        avPlayer.volume = 1.0
+        isCrossfading = false
+    }
+
+    private func scheduleNextTrackPreload(generation gen: UInt64) {
+        preloadTask?.cancel()
+        guard settings.preloadNextTrack else { return }
+        let nextIdx = currentIndex + 1
+        guard nextIdx < queue.count else { return }
+        let nextTrack = queue[nextIdx]
+        let quality = settings.audioQuality
+        let censorEnabled = settings.censorBypassEnabled
+        let cacheEnabled = settings.audioCacheEnabled
+        let cacheLimitBytes = UInt64(settings.cacheLimitMB) * 1024 * 1024
+
+        preloadTask = Task(priority: .utility) { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            guard let self, !Task.isCancelled, self.loadGeneration == gen else { return }
+
+            if nextTrack.isExternal {
+                _ = try? await ExternalAudioService.shared.resolveStream(for: nextTrack)
+                return
+            }
+
+            let token = await self.api.currentToken()
+            guard !token.isEmpty, !Task.isCancelled else { return }
+
+            let knownCensored = await CensorBypassService.shared.isKnownCensored(nextTrack.id)
+            let prefersOrig = await CensorBypassService.shared.prefersOriginal(for: nextTrack.id)
+            if censorEnabled && knownCensored && !prefersOrig {
+                if await AudioDiskCache.shared.cachedCensorFileURL(trackId: nextTrack.id) == nil,
+                   let remoteURL = await CensorBypassService.shared.replacementURL(for: nextTrack.id) {
+                    _ = try? await AudioDiskCache.shared.downloadAndCacheCensorAudio(
+                        from: remoteURL,
+                        trackId: nextTrack.id,
+                        maxBytes: cacheLimitBytes
+                    )
+                }
+                return
+            }
+
+            if cacheEnabled, await AudioDiskCache.shared.cachedFileURL(trackId: nextTrack.id, quality: quality) != nil {
+                return
+            }
+
+            if let info = try? await self.streamService.resolveStream(
+                trackId: nextTrack.id,
+                quality: quality,
+                token: token,
+                censorBypassEnabled: false
+            ), cacheEnabled {
+                await AudioDiskCache.shared.cacheAudioInBackground(
+                    from: info.url,
+                    trackId: nextTrack.id,
+                    quality: quality,
+                    codec: info.codec,
+                    maxBytes: cacheLimitBytes
+                )
+            }
+        }
+    }
+
+    private func flushListeningStats() {
+        guard let track = statsTrack, statsAccumulatedSeconds >= 5 else {
+            statsAccumulatedSeconds = 0
+            return
+        }
+        ListeningStatsStore.shared.recordListen(
+            track: track,
+            listenedSeconds: statsAccumulatedSeconds,
+            countAsPlay: false
+        )
+        statsAccumulatedSeconds = 0
     }
 
     // MARK: - Now Playing Info
@@ -929,7 +1177,7 @@ final class AudioPlayerService: ObservableObject {
             MPMediaItemPropertyArtist: track.artistNames,
             MPMediaItemPropertyPlaybackDuration: progress.duration > 0 ? progress.duration : track.durationSeconds,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: progress.currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(settings.playbackSpeed) : 0.0
         ]
 
         if let albumTitle = track.albumTitle, !albumTitle.isEmpty {

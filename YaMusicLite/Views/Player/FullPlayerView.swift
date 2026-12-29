@@ -20,6 +20,7 @@ struct FullPlayerView: View {
     @State private var showSimilarSheet = false
     @State private var showAddPlaylistSheet = false
     @State private var showTrackInfoSheet = false
+    @State private var showCoverViewer = false
 
     @State private var inlineLyrics: YMLyrics?
     @State private var isScrolledToTop: Bool = true
@@ -166,6 +167,11 @@ struct FullPlayerView: View {
                     .environmentObject(settings)
             }
         }
+        .fullScreenCover(isPresented: $showCoverViewer) {
+            if let cover = player.currentTrack?.coverURLLarge ?? player.currentTrack?.coverURL {
+                FullScreenImageViewer(imageURLs: [cover], title: player.currentTrack?.title)
+            }
+        }
     }
 
     // MARK: - Main Player Page (100% viewport height, clean like Screenshot #3)
@@ -186,10 +192,15 @@ struct FullPlayerView: View {
 
             Spacer(minLength: 10)
 
-            // Artwork
+            // Artwork (tap to view full-screen)
             CachedAsyncImage(urlString: track.coverURLLarge ?? track.coverURL, cornerRadius: 20)
                 .frame(width: artworkSize, height: artworkSize)
                 .shadow(color: .black.opacity(0.6), radius: 28, y: 14)
+                .onTapGesture {
+                    if (track.coverURLLarge ?? track.coverURL) != nil {
+                        showCoverViewer = true
+                    }
+                }
 
             Spacer(minLength: 18)
 
@@ -391,7 +402,16 @@ struct FullPlayerView: View {
                     .lineLimit(1)
 
                 HStack(spacing: 6) {
-                    if let stream = player.currentStreamInfo {
+                    if let extLabel = track.externalSourceLabel {
+                        let isYT = track.id.hasPrefix("yt:")
+                        Text(extLabel.uppercased())
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(isYT ? Color(hex: 0xFF5A5F) : Color(hex: 0xFF7A29))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
+                            .background((isYT ? Color(hex: 0xFF5A5F) : Color(hex: 0xFF7A29)).opacity(0.18))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    } else if let stream = player.currentStreamInfo {
                         if stream.isCensorReplaced {
                             Text("без цензуры")
                                 .font(.system(size: 11, weight: .semibold))
@@ -413,6 +433,16 @@ struct FullPlayerView: View {
                                 .background(Color.white.opacity(0.12))
                                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
+                    }
+
+                    if abs(settings.playbackSpeed - 1.0) > 0.01 {
+                        Text(String(format: "%.2gx", settings.playbackSpeed))
+                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                            .foregroundStyle(settings.accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(settings.accentColor.opacity(0.18))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                 }
             }
@@ -523,6 +553,32 @@ struct FullPlayerView: View {
                     showLyricsSheet = true
                 } label: {
                     Label("Показать текст песни", systemImage: "quote.bubble")
+                }
+
+                if (track.coverURLLarge ?? track.coverURL) != nil {
+                    Button {
+                        showCoverViewer = true
+                    } label: {
+                        Label("Открыть обложку", systemImage: "photo")
+                    }
+                }
+
+                Menu {
+                    ForEach(SettingsStore.speedOptions, id: \.self) { speed in
+                        Button {
+                            player.applyPlaybackSpeed(speed)
+                            appState.showToast(String(format: "Скорость: %.2gx", speed))
+                        } label: {
+                            HStack {
+                                Text(String(format: "%.2gx", speed))
+                                if abs(settings.playbackSpeed - speed) < 0.01 {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Label(String(format: "Скорость (%.2gx)", settings.playbackSpeed), systemImage: "speedometer")
                 }
 
                 Divider()

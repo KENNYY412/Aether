@@ -12,6 +12,9 @@ enum MainTab: Hashable {
 
 enum AppRoute: Hashable {
     case likedTracks
+    case likedAlbums
+    case likedArtists
+    case stats
     case playlist(YMPlaylist)
     case album(String, String?)
     case artist(String, String?)
@@ -32,10 +35,22 @@ final class AppState: ObservableObject {
     // Library state
     @Published var likedTrackIDs: Set<String> = []
     @Published var dislikedTrackIDs: Set<String> = []
+    @Published var likedAlbumIDs: Set<String> = []
+    @Published var likedArtistIDs: Set<String> = []
     @Published var censorBypassTrackIDs: Set<String> = []
     @Published var likedTracks: [YMTrack] = []
+    @Published var likedAlbums: [YMAlbumBrief] = []
+    @Published var likedArtists: [YMArtist] = []
     @Published var playlists: [YMPlaylist] = []
     @Published var isLoadingLibrary: Bool = false
+
+    var visiblePlaylists: [YMPlaylist] {
+        playlists.filter { !settings.hiddenPlaylistIDs.contains($0.id) }
+    }
+
+    var hiddenPlaylists: [YMPlaylist] {
+        playlists.filter { settings.hiddenPlaylistIDs.contains($0.id) }
+    }
 
     // Home / Wave state
     @Published var stationInfo: YMStationInfo?
@@ -149,7 +164,11 @@ final class AppState: ObservableObject {
         profile = nil
         likedTrackIDs = []
         dislikedTrackIDs = []
+        likedAlbumIDs = []
+        likedArtistIDs = []
         likedTracks = []
+        likedAlbums = []
+        likedArtists = []
         playlists = []
         stationInfo = nil
         wheelItems = []
@@ -206,8 +225,10 @@ final class AppState: ObservableObject {
         async let likedIdsReq = try? api.likedTrackIDs(uid: uid)
         async let dislikedIdsReq = try? api.dislikedTrackIDs(uid: uid)
         async let playlistsReq = try? api.playlists(uid: uid)
+        async let albumsReq = try? api.likedAlbums(uid: uid)
+        async let artistsReq = try? api.likedArtists(uid: uid)
 
-        let (lIds, dIds, pls) = await (likedIdsReq, dislikedIdsReq, playlistsReq)
+        let (lIds, dIds, pls, albs, arts) = await (likedIdsReq, dislikedIdsReq, playlistsReq, albumsReq, artistsReq)
         if let lIds {
             likedTrackIDs = Set(lIds)
             if let loadedTracks = try? await api.tracks(ids: Array(lIds.prefix(300))) {
@@ -219,6 +240,164 @@ final class AppState: ObservableObject {
         }
         if let pls {
             playlists = pls
+        }
+        if let albs {
+            likedAlbums = albs
+            likedAlbumIDs = Set(albs.map { $0.id })
+        }
+        if let arts {
+            likedArtists = arts
+            likedArtistIDs = Set(arts.map { $0.id })
+        }
+    }
+
+    // MARK: - Playlist CRUD
+
+    @discardableResult
+    func createPlaylist(title: String) async -> YMPlaylist? {
+        guard let uid = profile?.uid, uid > 0 else {
+            showToast("Нет данных профиля")
+            return nil
+        }
+        do {
+            let created = try await api.createPlaylist(uid: uid, title: title)
+            playlists.insert(created, at: 0)
+            showToast("Плейлист «\(created.title)» создан")
+            return created
+        } catch {
+            showToast(error.localizedDescription)
+            return nil
+        }
+    }
+
+    @discardableResult
+    func renamePlaylist(_ playlist: YMPlaylist, to newTitle: String) async -> YMPlaylist? {
+        guard let uid = profile?.uid, uid > 0 else { return nil }
+        do {
+            let updated = try await api.renamePlaylist(uid: uid, kind: playlist.kind, title: newTitle)
+            if let idx = playlists.firstIndex(where: { $0.id == playlist.id }) {
+                let merged = YMPlaylist(
+                    kind: playlist.kind,
+                    ownerUid: playlist.ownerUid,
+                    title: updated.title,
+                    trackCount: max(playlist.trackCount, updated.trackCount),
+                    coverURL: updated.coverURL ?? playlist.coverURL,
+                    ownerName: updated.ownerName ?? playlist.ownerName
+                )
+                playlists[idx] = merged
+                showToast("Переименовано в «\(merged.title)»")
+                return merged
+            }
+            return updated
+        } catch {
+            showToast(error.localizedDescription)
+            return nil
+        }
+    }
+
+    @discardableResult
+    func deletePlaylist(_ playlist: YMPlaylist) async -> Bool {
+        guard let uid = profile?.uid, uid > 0 else { return false }
+        do {
+            try await api.deletePlaylist(uid: uid, kind: playlist.kind)
+            playlists.removeAll { $0.id == playlist.id }
+            settings.hiddenPlaylistIDs.remove(playlist.id)
+            showToast("Плейлист удалён")
+            return true
+        } catch {
+            showToast(error.localizedDescription)
+            return false
+        }
+    }
+
+    func removeTrackFromPlaylist(_ playlist: YMPlaylist, at index: Int) async -> Bool {
+        guard let uid = profile?.uid, uid > 0 else { return false }
+        do {
+            try await api.playlistRemoveTrack(uid: uid, kind: playlist.kind, at: index)
+            if let idx = playlists.firstIndex(where: { $0.id == playlist.id }) {
+                let old = playlists[idx]
+                playlists[idx] = YMPlaylist(
+                    kind: old.kind,
+                    ownerUid: old.ownerUid,
+                    title: old.title,
+                    trackCount: max(0, old.trackCount - 1),
+                    coverURL: old.coverURL,
+                    ownerName: old.ownerName
+                )
+            }
+            showToast("Трек убран из плейлиста")
+            return true
+        } catch {
+            showToast(error.localizedDescription)
+            return false
+        }
+    }
+
+    // MARK: - Album & Artist Likes
+
+    func isAlbumLiked(_ albumId: String) -> Bool {
+        likedAlbumIDs.contains(albumId)
+    }
+
+    func isArtistLiked(_ artistId: String) -> Bool {
+        likedArtistIDs.contains(artistId)
+    }
+
+    func toggleAlbumLike(_ album: YMAlbumBrief) async {
+        guard let uid = profile?.uid, uid > 0 else {
+            showToast("Нет данных профиля")
+            return
+        }
+        let currentlyLiked = isAlbumLiked(album.id)
+        let prevAlbums = likedAlbums
+
+        if currentlyLiked {
+            likedAlbumIDs.remove(album.id)
+            likedAlbums.removeAll { $0.id == album.id }
+        } else {
+            likedAlbumIDs.insert(album.id)
+            if !likedAlbums.contains(where: { $0.id == album.id }) {
+                likedAlbums.insert(album, at: 0)
+            }
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+
+        do {
+            try await api.setAlbumLike(uid: uid, albumId: album.id, remove: currentlyLiked)
+            showToast(currentlyLiked ? "Альбом убран из любимых" : "Альбом добавлен в медиатеку")
+        } catch {
+            if currentlyLiked { likedAlbumIDs.insert(album.id) } else { likedAlbumIDs.remove(album.id) }
+            likedAlbums = prevAlbums
+            showToast("Не удалось обновить лайк альбома")
+        }
+    }
+
+    func toggleArtistLike(_ artist: YMArtist) async {
+        guard let uid = profile?.uid, uid > 0 else {
+            showToast("Нет данных профиля")
+            return
+        }
+        let currentlyLiked = isArtistLiked(artist.id)
+        let prevArtists = likedArtists
+
+        if currentlyLiked {
+            likedArtistIDs.remove(artist.id)
+            likedArtists.removeAll { $0.id == artist.id }
+        } else {
+            likedArtistIDs.insert(artist.id)
+            if !likedArtists.contains(where: { $0.id == artist.id }) {
+                likedArtists.insert(artist, at: 0)
+            }
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+
+        do {
+            try await api.setArtistLike(uid: uid, artistId: artist.id, remove: currentlyLiked)
+            showToast(currentlyLiked ? "Отписка от артиста" : "Артист добавлен в медиатеку")
+        } catch {
+            if currentlyLiked { likedArtistIDs.insert(artist.id) } else { likedArtistIDs.remove(artist.id) }
+            likedArtists = prevArtists
+            showToast("Не удалось обновить подписку на артиста")
         }
     }
 
@@ -261,6 +440,10 @@ final class AppState: ObservableObject {
     }
 
     func toggleLike(_ track: YMTrack) async {
+        if track.isExternal {
+            showToast("Лайки работают только для треков Яндекс Музыки")
+            return
+        }
         guard let uid = profile?.uid, uid > 0 else {
             showToast("Нет данных профиля")
             return

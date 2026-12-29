@@ -41,6 +41,16 @@ struct YMTrack: Codable, Identifiable, Hashable, Sendable {
     var baseId: String {
         id.split(separator: ":").first.map(String.init) ?? id
     }
+
+    var isExternal: Bool {
+        id.hasPrefix("sc:") || id.hasPrefix("yt:")
+    }
+
+    var externalSourceLabel: String? {
+        if id.hasPrefix("sc:") { return "SoundCloud" }
+        if id.hasPrefix("yt:") { return "YouTube" }
+        return nil
+    }
 }
 
 struct YMAlbumBrief: Codable, Identifiable, Hashable, Sendable {
@@ -61,16 +71,27 @@ struct YMAlbumDetail: Identifiable, Sendable {
     let tracks: [YMTrack]
 }
 
+struct YMArtistLink: Codable, Identifiable, Hashable, Sendable {
+    let title: String
+    let href: String
+    let type: String?
+    let socialNetwork: String?
+
+    var id: String { href }
+}
+
 struct YMArtistDetail: Identifiable, Sendable {
     let id: String
     let name: String
     let coverURL: String?
+    let coverImages: [String]
     let description: String?
     let listeners: Int64?
     let likes: Int64?
     let tracksCount: Int64?
     let albumsCount: Int64?
     let genres: [String]
+    let links: [YMArtistLink]
     let popularTracks: [YMTrack]
     let albums: [YMAlbumBrief]
 }
