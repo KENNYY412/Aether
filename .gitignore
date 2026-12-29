@@ -1,0 +1,6 @@
+.DS_Store
+YaMusicLite.xcodeproj/
+DerivedData/
+*.xcworkspace/xcuserdata/
+*.xcuserdatad/
+build/

@@ -1,0 +1,380 @@
+import SwiftUI
+
+private enum LyricsTab: String, CaseIterable, Identifiable {
+    case lyrics = "Текст"
+    case genius = "Genius"
+
+    var id: String { rawValue }
+}
+
+struct LyricsSheetView: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var player: AudioPlayerService
+    @EnvironmentObject private var settings: SettingsStore
+    @Environment(\.dismiss) private var dismiss
+
+    let track: YMTrack
+
+    @State private var activeTab: LyricsTab = .lyrics
+    @State private var lyrics: YMLyrics?
+    @State private var lyricsError: String?
+    @State private var isLoadingLyrics = false
+
+    @State private var geniusSong: GeniusSongDetail?
+    @State private var geniusError: String?
+    @State private var isLoadingGenius = false
+
+    private var activeTrack: YMTrack {
+        player.currentTrack ?? track
+    }
+
+    private var activeLineIndex: Int? {
+        guard let lyrics, lyrics.synced else { return nil }
+        let currentMs = Int64(player.currentTime * 1000)
+        var matched: Int?
+        for (idx, line) in lyrics.lines.enumerated() {
+            if line.timeMs <= currentMs + 250 {
+                matched = idx
+            } else {
+                break
+            }
+        }
+        return matched
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("Источник", selection: $activeTab) {
+                    ForEach(LyricsTab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+
+                Group {
+                    switch activeTab {
+                    case .lyrics:
+                        lyricsContent
+                    case .genius:
+                        geniusContent
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .background(Theme.background.ignoresSafeArea())
+            .navigationTitle(activeTrack.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .tint(Theme.accent)
+        .task(id: activeTrack.id) {
+            await loadLyrics(for: activeTrack)
+            if activeTab == .genius {
+                await loadGenius(for: activeTrack)
+            }
+        }
+        .onChange(of: activeTab) { newTab in
+            if newTab == .genius && geniusSong == nil && !isLoadingGenius {
+                Task { await loadGenius(for: activeTrack) }
+            }
+        }
+    }
+
+    // MARK: - Synced / Plain Lyrics View
+
+    @ViewBuilder
+    private var lyricsContent: some View {
+        if isLoadingLyrics {
+            VStack(spacing: 12) {
+                ProgressView().tint(Theme.accent)
+                Text("Загружаем текст песни...")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.foregroundDim)
+            }
+        } else if let lyrics {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        HStack {
+                            Text("Источник: \(lyrics.sourceLabel)")
+                                .font(.caption)
+                                .foregroundStyle(Theme.foregroundFaint)
+                            Spacer()
+                            if lyrics.synced {
+                                Text("Синхронизирован")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Theme.accent)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Theme.accentSoft)
+                                    .clipShape(Capsule())
+                            }
+                        }
+
+                        ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { idx, line in
+                            let isActive = (activeLineIndex == idx)
+                            let isPast = (activeLineIndex != nil && idx < (activeLineIndex ?? 0))
+
+                            Text(line.text.isEmpty ? " " : line.text)
+                                .font(.system(size: isActive ? 22 : 19, weight: isActive ? .bold : .semibold))
+                                .foregroundStyle(
+                                    isActive
+                                        ? Theme.accent
+                                        : (lyrics.synced
+                                            ? (isPast ? Theme.foregroundFaint : Theme.foreground.opacity(0.65))
+                                            : Theme.foreground)
+                                )
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    if lyrics.synced && line.timeMs > 0 {
+                                        player.seek(to: line.timeSeconds)
+                                    }
+                                }
+                                .id(idx)
+                        }
+
+                        if !lyrics.writers.isEmpty {
+                            Text("Авторы: \(lyrics.writers.joined(separator: ", "))")
+                                .font(.caption)
+                                .foregroundStyle(Theme.foregroundFaint)
+                                .padding(.top, 16)
+                        }
+                    }
+                    .padding(20)
+                    .padding(.bottom, 60)
+                }
+                .onChange(of: activeLineIndex) { newIndex in
+                    guard let newIndex else { return }
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        proxy.scrollTo(newIndex, anchor: .center)
+                    }
+                }
+            }
+        } else {
+            VStack(spacing: 12) {
+                Image(systemName: "text.alignleft")
+                    .font(.largeTitle)
+                    .foregroundStyle(Theme.foregroundFaint)
+                Text(lyricsError ?? "Текст недоступен")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.foregroundDim)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
+        }
+    }
+
+    // MARK: - Genius View
+
+    @ViewBuilder
+    private var geniusContent: some View {
+        if !settings.hasGeniusToken {
+            VStack(spacing: 14) {
+                Image(systemName: "sparkles.rectangle.stack")
+                    .font(.system(size: 40))
+                    .foregroundStyle(Theme.accent)
+                Text("Genius API не подключен")
+                    .font(.headline)
+                    .foregroundStyle(Theme.foreground)
+                Text("Добавьте Genius Client Access Token в разделе Настройки, чтобы смотреть участников записи, описание и разборы строк.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.foregroundDim)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+            }
+        } else if isLoadingGenius {
+            VStack(spacing: 12) {
+                ProgressView().tint(Theme.accent)
+                Text("Ищем трек на Genius...")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.foregroundDim)
+            }
+        } else if let song = geniusSong {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    // Header info
+                    HStack(spacing: 12) {
+                        CachedAsyncImage(urlString: song.artURL, cornerRadius: 10)
+                            .frame(width: 56, height: 56)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(song.title)
+                                .font(.headline)
+                                .foregroundStyle(Theme.foreground)
+                            Text(song.artist)
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.foregroundDim)
+                            if let release = song.releaseDate, !release.isEmpty {
+                                Text(release)
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.foregroundFaint)
+                            }
+                        }
+                        Spacer()
+                    }
+
+                    // Credits pills (mashiro-style)
+                    if !song.credits.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Участники записи")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.foregroundDim)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(song.credits) { person in
+                                        HStack(spacing: 6) {
+                                            Text(person.name)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(Theme.foreground)
+                                            Text(person.role)
+                                                .font(.caption2)
+                                                .foregroundStyle(Theme.foregroundDim)
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Theme.surface2)
+                                        .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
+                                        .clipShape(Capsule())
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if let desc = song.description, !desc.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("О треке")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.foregroundDim)
+                            Text(desc)
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.foreground)
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Theme.surface)
+                                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                        }
+                    }
+
+                    // Annotations
+                    if settings.showGeniusAnnotations {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Разборы и аннотации (\(song.quotes.count))")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.foregroundDim)
+
+                            if song.quotes.isEmpty {
+                                Text(song.quotesNotice ?? "Аннотаций пока нет.")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.foregroundFaint)
+                            } else {
+                                ForEach(song.quotes) { quote in
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        if !quote.fragment.isEmpty {
+                                            Text("«\(quote.fragment)»")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(Theme.accent)
+                                        }
+                                        Text(quote.text)
+                                            .font(.footnote)
+                                            .foregroundStyle(Theme.foreground)
+                                        HStack {
+                                            if let author = quote.authorName {
+                                                Text(author)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(Theme.foregroundFaint)
+                                            }
+                                            if quote.verified {
+                                                Text("Проверено")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(Theme.success)
+                                            }
+                                            Spacer()
+                                            Text("+\(quote.votes)")
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundStyle(Theme.foregroundFaint)
+                                        }
+                                    }
+                                    .padding(14)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Theme.surface)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous)
+                                            .stroke(Theme.line, lineWidth: 1)
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                                }
+                            }
+                        }
+                    }
+
+                    // Genius Lyrics text
+                    if !song.lyricsLines.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Текст с Genius")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.foregroundDim)
+
+                            Text(song.lyricsLines.joined(separator: "\n"))
+                                .font(.body)
+                                .foregroundStyle(Theme.foreground)
+                                .lineSpacing(5)
+                        }
+                    }
+                }
+                .padding(16)
+                .padding(.bottom, 32)
+            }
+        } else {
+            VStack(spacing: 12) {
+                Image(systemName: "exclamationmark.magnifyingglass")
+                    .font(.largeTitle)
+                    .foregroundStyle(Theme.foregroundFaint)
+                Text(geniusError ?? "Не удалось загрузить данные Genius")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.foregroundDim)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
+        }
+    }
+
+    // MARK: - Loaders
+
+    private func loadLyrics(for target: YMTrack) async {
+        isLoadingLyrics = true
+        lyricsError = nil
+        lyrics = nil
+        geniusSong = nil
+        geniusError = nil
+
+        let token = await appState.api.currentToken()
+        do {
+            lyrics = try await appState.lyricsService.fetchLyrics(for: target, token: token)
+        } catch {
+            lyricsError = error.localizedDescription
+        }
+        isLoadingLyrics = false
+    }
+
+    private func loadGenius(for target: YMTrack) async {
+        guard let token = settings.geniusToken, !token.isEmpty else { return }
+        isLoadingGenius = true
+        geniusError = nil
+        do {
+            geniusSong = try await GeniusAPIService.shared.fetchSongForTrack(target, token: token)
+        } catch {
+            geniusError = error.localizedDescription
+        }
+        isLoadingGenius = false
+    }
+}

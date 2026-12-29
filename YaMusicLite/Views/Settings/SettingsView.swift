@@ -1,0 +1,306 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var player: AudioPlayerService
+    @EnvironmentObject private var settings: SettingsStore
+
+    @State private var geniusTokenInput = ""
+    @State private var audioCacheBytes: UInt64 = 0
+    @State private var imageCacheBytes: UInt64 = 0
+    @State private var showLogoutConfirm = false
+    @State private var showCustomizeHome = false
+    @State private var isClearingCache = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                // Account Section
+                Section("Аккаунт") {
+                    HStack(spacing: 14) {
+                        CachedAsyncImage(urlString: appState.profile?.avatarURL, cornerRadius: 26, placeholderIcon: "person.fill")
+                            .frame(width: 52, height: 52)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(appState.profile?.displayName ?? "Пользователь")
+                                    .font(.headline)
+                                    .foregroundStyle(Theme.foreground)
+
+                                if appState.profile?.hasPlus == true {
+                                    Text("Плюс")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(Color.black)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Theme.accent)
+                                        .clipShape(Capsule())
+                                }
+                            }
+                            if let login = appState.profile?.login, !login.isEmpty {
+                                Text(login)
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.foregroundDim)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .listRowBackground(Theme.surface)
+
+                    Button(role: .destructive) {
+                        showLogoutConfirm = true
+                    } label: {
+                        Label("Выйти или сменить токен", systemImage: "rectangle.portrait.and.arrow.right")
+                            .foregroundStyle(Theme.danger)
+                    }
+                    .listRowBackground(Theme.surface)
+                }
+
+                // Appearance & Personalization
+                Section("Оформление и Главная") {
+                    Picker("Визуализация Моей волны", selection: $settings.waveVisualStyle) {
+                        ForEach(YMWaveVisualStyle.allCases) { style in
+                            Text(style.title).tag(style)
+                        }
+                    }
+                    .foregroundStyle(Theme.foreground)
+                    .listRowBackground(Theme.surface)
+
+                    Picker("Акцентный цвет", selection: $settings.accentTheme) {
+                        ForEach(YMAccentTheme.allCases) { theme in
+                            Text(theme.title).tag(theme)
+                        }
+                    }
+                    .foregroundStyle(Theme.foreground)
+                    .listRowBackground(Theme.surface)
+
+                    Toggle(isOn: $settings.showPlayerMiniLyrics) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Мини-текст в плеере")
+                                .foregroundStyle(Theme.foreground)
+                            Text("Скрытая карточка строк при прокрутке плеера вниз")
+                                .font(.caption)
+                                .foregroundStyle(Theme.foregroundDim)
+                        }
+                    }
+                    .tint(settings.accentColor)
+                    .listRowBackground(Theme.surface)
+
+                    Button {
+                        showCustomizeHome = true
+                    } label: {
+                        HStack {
+                            Label("Настроить виджеты Главной", systemImage: "square.grid.2x2")
+                                .foregroundStyle(Theme.foreground)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(Theme.foregroundFaint)
+                        }
+                    }
+                    .listRowBackground(Theme.surface)
+                }
+
+                // Playback & Audio Quality
+                Section("Звук и качество") {
+                    Picker("Качество потока", selection: $settings.audioQuality) {
+                        ForEach(YMAudioQuality.allCases) { quality in
+                            Text(quality.title).tag(quality)
+                        }
+                    }
+                    .foregroundStyle(Theme.foreground)
+                    .listRowBackground(Theme.surface)
+                }
+
+                // Mashiro Features (Censor Bypass & AI Filter)
+                Section {
+                    Toggle(isOn: $settings.censorBypassEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Обход цензуры")
+                                .foregroundStyle(Theme.foreground)
+                            Text("Подмена зацензуренных треков по базе FckCensorData")
+                                .font(.caption)
+                                .foregroundStyle(Theme.foregroundDim)
+                        }
+                    }
+                    .tint(Theme.accent)
+                    .listRowBackground(Theme.surface)
+
+                    Picker("Фильтр AI-треков (slopless.art)", selection: $settings.aiTrackAction) {
+                        ForEach(YMAITrackAction.allCases) { action in
+                            Text(action.title).tag(action)
+                        }
+                    }
+                    .foregroundStyle(Theme.foreground)
+                    .listRowBackground(Theme.surface)
+                } header: {
+                    Text("Функции mashiro")
+                }
+
+                // Cache Section
+                Section("Кеш и память") {
+                    Toggle("Кешировать аудио на диск", isOn: $settings.audioCacheEnabled)
+                        .tint(Theme.accent)
+                        .foregroundStyle(Theme.foreground)
+                        .listRowBackground(Theme.surface)
+
+                    Picker("Лимит аудиокеша", selection: $settings.cacheLimitMB) {
+                        ForEach(SettingsStore.cacheLimitOptions, id: \.self) { mb in
+                            Text("\(mb) МБ").tag(mb)
+                        }
+                    }
+                    .foregroundStyle(Theme.foreground)
+                    .listRowBackground(Theme.surface)
+
+                    HStack {
+                        Text("Занято на диске")
+                            .foregroundStyle(Theme.foreground)
+                        Spacer()
+                        Text(formattedCacheUsage)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(Theme.foregroundDim)
+                    }
+                    .listRowBackground(Theme.surface)
+
+                    Button {
+                        Task { await clearAllCaches() }
+                    } label: {
+                        HStack {
+                            Label("Очистить кеш обложек и аудио", systemImage: "trash")
+                                .foregroundStyle(Theme.accent)
+                            Spacer()
+                            if isClearingCache {
+                                ProgressView().tint(Theme.accent)
+                            }
+                        }
+                    }
+                    .disabled(isClearingCache)
+                    .listRowBackground(Theme.surface)
+                }
+
+                // Genius API Section
+                Section {
+                    Toggle("Показывать разборы и аннотации", isOn: $settings.showGeniusAnnotations)
+                        .tint(Theme.accent)
+                        .foregroundStyle(Theme.foreground)
+                        .listRowBackground(Theme.surface)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Client Access Token")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.foreground)
+                            Spacer()
+                            Text(settings.hasGeniusToken ? "Сохранен в Keychain" : "Не задан")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(settings.hasGeniusToken ? Theme.success : Theme.foregroundFaint)
+                        }
+
+                        SecureField("Вставьте токен Genius...", text: $geniusTokenInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.callout.monospaced())
+                            .padding(10)
+                            .background(Theme.surface2)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        HStack(spacing: 10) {
+                            Button {
+                                settings.saveGeniusToken(geniusTokenInput)
+                                geniusTokenInput = ""
+                                Task { await GeniusAPIService.shared.clearCache() }
+                                appState.showToast("Токен Genius сохранен в Keychain")
+                            } label: {
+                                Text("Сохранить")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.black)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 9)
+                                    .background(Theme.accent)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(geniusTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                            if settings.hasGeniusToken {
+                                Button {
+                                    settings.clearGeniusToken()
+                                    Task { await GeniusAPIService.shared.clearCache() }
+                                    appState.showToast("Токен Genius удален")
+                                } label: {
+                                    Text("Удалить")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(Theme.danger)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 9)
+                                        .background(Theme.surface2)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .listRowBackground(Theme.surface)
+                } header: {
+                    Text("Genius API")
+                } footer: {
+                    Text("Токен Genius можно получить бесплатно на genius.com/api-clients. Хранится только локально в iOS Keychain.")
+                        .foregroundStyle(Theme.foregroundFaint)
+                }
+
+                Section {
+                    HStack {
+                        Text("YaMusicLite")
+                            .foregroundStyle(Theme.foregroundDim)
+                        Spacer()
+                        Text("v1.0 (iOS 16+)")
+                            .foregroundStyle(Theme.foregroundFaint)
+                    }
+                    .listRowBackground(Theme.surface)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background.ignoresSafeArea())
+            .navigationTitle("Настройки")
+            .task {
+                await refreshCacheSizes()
+            }
+            .sheet(isPresented: $showCustomizeHome) {
+                HomeCustomizeSheet()
+                    .environmentObject(settings)
+            }
+            .alert("Выйти из аккаунта?", isPresented: $showLogoutConfirm) {
+                Button("Отмена", role: .cancel) {}
+                Button("Выйти", role: .destructive) {
+                    Task { await appState.logout() }
+                }
+            } message: {
+                Text("OAuth-токен будет удален из Keychain, а воспроизведение остановлено.")
+            }
+        }
+    }
+
+    private var formattedCacheUsage: String {
+        let total = audioCacheBytes + imageCacheBytes
+        let mb = Double(total) / (1024.0 * 1024.0)
+        return String(format: "%.1f МБ", mb)
+    }
+
+    private func refreshCacheSizes() async {
+        audioCacheBytes = await AudioDiskCache.shared.totalSizeBytes()
+        imageCacheBytes = await ImageCache.shared.totalDiskSizeBytes()
+    }
+
+    private func clearAllCaches() async {
+        isClearingCache = true
+        await AudioDiskCache.shared.clear()
+        await ImageCache.shared.clear()
+        await player.clearStreamCache()
+        await CensorBypassService.shared.clearCache()
+        await GeniusAPIService.shared.clearCache()
+        await refreshCacheSizes()
+        isClearingCache = false
+        appState.showToast("Кеш очищен")
+    }
+}

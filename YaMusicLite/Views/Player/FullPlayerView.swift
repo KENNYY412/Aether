@@ -1,0 +1,654 @@
+import SwiftUI
+
+struct FullPlayerView: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var player: AudioPlayerService
+    @EnvironmentObject private var settings: SettingsStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isScrubbing = false
+    @State private var scrubValue: Double = 0
+    @State private var showLyricsSheet = false
+    @State private var showQueueSheet = false
+    @State private var showSleepSheet = false
+    @State private var showSimilarSheet = false
+    @State private var showAddPlaylistSheet = false
+    @State private var showTrackInfoSheet = false
+
+    @State private var inlineLyrics: YMLyrics?
+
+    private var effectiveDuration: Double {
+        max(1, player.duration > 0 ? player.duration : (player.currentTrack?.durationSeconds ?? 1))
+    }
+
+    private var displayedTime: Double {
+        isScrubbing ? scrubValue : player.currentTime
+    }
+
+    private var activeLyricIndex: Int? {
+        guard let inlineLyrics, inlineLyrics.synced else { return nil }
+        let currentMs = Int64(player.currentTime * 1000)
+        var matched: Int?
+        for (idx, line) in inlineLyrics.lines.enumerated() {
+            if line.timeMs <= currentMs + 250 {
+                matched = idx
+            } else {
+                break
+            }
+        }
+        return matched
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                // Full edge-to-edge ambient background derived from cover art
+                ambientBackdrop
+
+                if let track = player.currentTrack {
+                    ScrollView(showsIndicators: false) {
+                        VStack(spacing: 0) {
+                            // PAGE 1 (exact screen height): Clean, distraction-free player only
+                            mainPlayerPage(track: track, size: geo.size)
+                                .frame(width: geo.size.width, height: geo.size.height)
+
+                            // BELOW THE FOLD (revealed by scrolling slightly down):
+                            // Optional live mini-lyrics card + clean bottom dock
+                            belowFoldSection(track: track)
+                                .padding(.horizontal, 22)
+                                .padding(.top, 4)
+                                .padding(.bottom, 44)
+                        }
+                    }
+                    .task(id: track.id) {
+                        await loadInlineLyricsIfNeeded(for: track)
+                    }
+                } else {
+                    VStack(spacing: 12) {
+                        Text("Нет активного трека")
+                            .foregroundStyle(Theme.foregroundDim)
+                        Button("Закрыть") { dismiss() }
+                            .foregroundStyle(settings.accentColor)
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showLyricsSheet) {
+            if let track = player.currentTrack {
+                LyricsSheetView(track: track)
+                    .environmentObject(appState)
+                    .environmentObject(player)
+                    .environmentObject(settings)
+            }
+        }
+        .sheet(isPresented: $showQueueSheet) {
+            QueueSheetView()
+                .environmentObject(appState)
+                .environmentObject(player)
+        }
+        .sheet(isPresented: $showSleepSheet) {
+            SleepTimerSheetView()
+                .environmentObject(player)
+        }
+        .sheet(isPresented: $showSimilarSheet) {
+            if let track = player.currentTrack {
+                SimilarTracksSheetView(track: track)
+                    .environmentObject(appState)
+                    .environmentObject(player)
+                    .environmentObject(settings)
+            }
+        }
+        .sheet(isPresented: $showAddPlaylistSheet) {
+            if let track = player.currentTrack {
+                AddToPlaylistSheetView(track: track)
+                    .environmentObject(appState)
+            }
+        }
+        .sheet(isPresented: $showTrackInfoSheet) {
+            if let track = player.currentTrack {
+                TrackInfoSheetView(track: track)
+                    .environmentObject(appState)
+                    .environmentObject(player)
+            }
+        }
+    }
+
+    // MARK: - Full-Screen Ambient Backdrop
+
+    private var ambientBackdrop: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            if let track = player.currentTrack {
+                CachedAsyncImage(urlString: track.coverURLLarge ?? track.coverURL, cornerRadius: 0)
+                    .ignoresSafeArea()
+                    .blur(radius: 84)
+                    .scaleEffect(1.25)
+                    .opacity(0.45)
+            }
+
+            LinearGradient(
+                colors: [
+                    player.dominantColor.opacity(0.42),
+                    Color.black.opacity(0.55),
+                    Color.black.opacity(0.92)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+        }
+    }
+
+    // MARK: - Main Player Page (100% viewport height, clean like Screenshot #3)
+
+    private func mainPlayerPage(track: YMTrack, size: CGSize) -> some View {
+        let artworkSize = min(size.width - 48, max(240, size.height * 0.42))
+
+        return VStack(spacing: 0) {
+            topHeaderBar(track: track)
+                .padding(.top, 10)
+
+            Spacer(minLength: 12)
+
+            // Artwork
+            CachedAsyncImage(urlString: track.coverURLLarge ?? track.coverURL, cornerRadius: 20)
+                .frame(width: artworkSize, height: artworkSize)
+                .shadow(color: .black.opacity(0.6), radius: 28, y: 14)
+
+            Spacer(minLength: 20)
+
+            // Track Title + Artist + Like / Dislike
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(track.title)
+                        .font(.title3.bold())
+                        .foregroundStyle(Color.white)
+                        .lineLimit(2)
+
+                    if let firstArtist = track.artists.first {
+                        Button {
+                            appState.navigateFromPlayer(to: .artist(firstArtist.id, firstArtist.name))
+                        } label: {
+                            Text(track.artistNames)
+                                .font(.subheadline)
+                                .foregroundStyle(Color.white.opacity(0.68))
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text(track.artistNames)
+                            .font(.subheadline)
+                            .foregroundStyle(Color.white.opacity(0.68))
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    Task { await appState.toggleLike(track) }
+                } label: {
+                    Image(systemName: appState.isLiked(track) ? "heart.fill" : "heart")
+                        .font(.system(size: 20))
+                        .foregroundStyle(appState.isLiked(track) ? settings.accentColor : Color.white.opacity(0.75))
+                        .frame(width: 38, height: 38)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    Task { await appState.dislikeTrack(track) }
+                } label: {
+                    Image(systemName: appState.isDisliked(track) ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                        .font(.system(size: 19))
+                        .foregroundStyle(appState.isDisliked(track) ? Theme.danger : Color.white.opacity(0.65))
+                        .frame(width: 38, height: 38)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 24)
+
+            // Scrubber
+            VStack(spacing: 4) {
+                Slider(
+                    value: Binding(
+                        get: { displayedTime },
+                        set: { newVal in scrubValue = newVal }
+                    ),
+                    in: 0...effectiveDuration,
+                    onEditingChanged: { editing in
+                        isScrubbing = editing
+                        if editing {
+                            scrubValue = player.currentTime
+                        } else {
+                            player.seek(to: scrubValue)
+                        }
+                    }
+                )
+                .tint(Color.white)
+
+                HStack {
+                    Text(YMTimeFormat.mmss(displayedTime))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Color.white.opacity(0.62))
+                    Spacer()
+                    Text("-\(YMTimeFormat.mmss(max(0, effectiveDuration - displayedTime)))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Color.white.opacity(0.62))
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 18)
+
+            // Transport Controls
+            HStack(spacing: 0) {
+                Button {
+                    player.toggleShuffle()
+                } label: {
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(player.isShuffle ? settings.accentColor : Color.white.opacity(0.62))
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Button {
+                    Task { await player.previous() }
+                } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 27))
+                        .foregroundStyle(Color.white)
+                        .frame(width: 52, height: 52)
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Button {
+                    player.togglePlayPause()
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(player.dominantColor.opacity(0.32))
+                            .frame(width: 82, height: 82)
+                            .blur(radius: 10)
+
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 68, height: 68)
+
+                        if player.isLoadingTrack {
+                            ProgressView()
+                                .tint(.black)
+                        } else {
+                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 28, weight: .bold))
+                                .foregroundStyle(Color.black)
+                                .offset(x: player.isPlaying ? 0 : 2)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Button {
+                    Task { await player.next(autoFinished: false) }
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 27))
+                        .foregroundStyle(Color.white)
+                        .frame(width: 52, height: 52)
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Button {
+                    player.cycleRepeatMode()
+                } label: {
+                    Image(systemName: player.repeatMode.iconName)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(player.repeatMode == .off ? Color.white.opacity(0.62) : settings.accentColor)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 20)
+
+            Spacer(minLength: 14)
+
+            // Subtle scroll-up hint pill at the very bottom edge
+            VStack(spacing: 4) {
+                Capsule()
+                    .fill(Color.white.opacity(0.24))
+                    .frame(width: 34, height: 4)
+            }
+            .padding(.bottom, 10)
+        }
+    }
+
+    // MARK: - Top Header with Quality, "без цензуры" pill, and Full Mashiro "..." Menu
+
+    private func topHeaderBar(track: YMTrack) -> some View {
+        HStack(alignment: .center) {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.9))
+                    .frame(width: 40, height: 40)
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            VStack(spacing: 5) {
+                Text(player.isWave ? player.stationName.uppercased() : "СЕЙЧАС ИГРАЕТ")
+                    .font(.system(size: 11, weight: .semibold))
+                    .tracking(1.1)
+                    .foregroundStyle(Color.white.opacity(0.82))
+                    .lineLimit(1)
+
+                HStack(spacing: 6) {
+                    if let stream = player.currentStreamInfo {
+                        if stream.isCensorReplaced {
+                            // Exact dark crimson "без цензуры" badge from Screenshot #2
+                            Text("без цензуры")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Theme.censorForeground)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 3)
+                                .background(Theme.censorBackground)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .stroke(Theme.censorForeground.opacity(0.28), lineWidth: 0.7)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        } else {
+                            Text(stream.qualityBadge)
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Color.white.opacity(0.85))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3)
+                                .background(Color.white.opacity(0.12))
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                    }
+                }
+            }
+
+            Spacer()
+
+            // Mashiro "..." track action menu (Screenshot #6)
+            Menu {
+                Button {
+                    Task { await appState.toggleLike(track) }
+                } label: {
+                    Label(
+                        appState.isLiked(track) ? "Убрать из любимого" : "Нравится",
+                        systemImage: appState.isLiked(track) ? "heart.slash" : "heart"
+                    )
+                }
+
+                Button {
+                    Task {
+                        await player.startWave(
+                            station: "track:\(track.baseId)",
+                            name: "Волна по треку"
+                        )
+                        appState.showToast("Запущена волна по треку")
+                    }
+                } label: {
+                    Label("Моя волна по треку", systemImage: "waveform")
+                }
+
+                if let firstArtist = track.artists.first {
+                    Button {
+                        Task {
+                            await player.startWave(
+                                station: "artist:\(firstArtist.id)",
+                                name: "Волна: \(firstArtist.name)"
+                            )
+                            appState.showToast("Волна по артисту \(firstArtist.name)")
+                        }
+                    } label: {
+                        Label("Волна по артисту (\(firstArtist.name))", systemImage: "waveform.path")
+                    }
+                }
+
+                Button {
+                    showSimilarSheet = true
+                } label: {
+                    Label("Похожие треки", systemImage: "sparkles")
+                }
+
+                Divider()
+
+                Button {
+                    player.playNext(track)
+                    appState.showToast("Сыграет следующим")
+                } label: {
+                    Label("Играть следующим", systemImage: "text.line.first.and.arrowtriangle.forward")
+                }
+
+                Button {
+                    player.addToQueue(track)
+                    appState.showToast("Добавлено в конец очереди")
+                } label: {
+                    Label("Добавить в конец очереди", systemImage: "text.append")
+                }
+
+                Button {
+                    showAddPlaylistSheet = true
+                } label: {
+                    Label("Добавить в плейлист", systemImage: "plus.rectangle.on.folder")
+                }
+
+                Divider()
+
+                Button {
+                    Task {
+                        let ok = await player.downloadTrackToCache(track)
+                        appState.showToast(ok ? "Трек сохраняется в офлайн-кеш" : "Не удалось сохранить трек")
+                    }
+                } label: {
+                    Label("Сохранить в кеш", systemImage: "arrow.down.circle")
+                }
+
+                if let shareURL = URL(string: "https://music.yandex.ru/track/\(track.baseId)") {
+                    ShareLink(item: shareURL) {
+                        Label("Поделиться", systemImage: "square.and.arrow.up")
+                    }
+                }
+
+                Button {
+                    showLyricsSheet = true
+                } label: {
+                    Label("Показать текст песни", systemImage: "quote.bubble")
+                }
+
+                Divider()
+
+                if let albumId = track.albumId {
+                    Button {
+                        appState.navigateFromPlayer(to: .album(albumId, track.albumTitle))
+                    } label: {
+                        Label("Перейти к альбому", systemImage: "square.stack")
+                    }
+                }
+
+                if let firstArtist = track.artists.first {
+                    Button {
+                        appState.navigateFromPlayer(to: .artist(firstArtist.id, firstArtist.name))
+                    } label: {
+                        Label("Перейти к исполнителю", systemImage: "person.circle")
+                    }
+                }
+
+                if player.isCensorAvailableForCurrent {
+                    Button {
+                        Task {
+                            let prefersOrig = await player.toggleCensorVersionForCurrent()
+                            appState.showToast(prefersOrig ? "Переключено на оригинал Яндекса" : "Включена версия без цензуры")
+                        }
+                    } label: {
+                        Label(
+                            player.currentStreamInfo?.isCensorReplaced == true
+                                ? "Слушать оригинал Яндекса"
+                                : "Подменить версией без цензуры",
+                            systemImage: "arrow.triangle.2.circlepath"
+                        )
+                    }
+                }
+
+                Button {
+                    showTrackInfoSheet = true
+                } label: {
+                    Label("О треке", systemImage: "info.circle")
+                }
+
+                Divider()
+
+                Button(role: .destructive) {
+                    Task { await appState.dislikeTrack(track) }
+                } label: {
+                    Label("Не нравится", systemImage: "hand.thumbsdown")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.9))
+                    .frame(width: 40, height: 40)
+            }
+        }
+        .padding(.horizontal, 18)
+    }
+
+    // MARK: - Below-the-fold Tray (Hidden just below screen edge, like Screenshot #4)
+
+    private func belowFoldSection(track: YMTrack) -> some View {
+        VStack(spacing: 18) {
+            // Optional Live Synced Lyrics Card (Screenshot #4)
+            if settings.showPlayerMiniLyrics {
+                Button {
+                    showLyricsSheet = true
+                } label: {
+                    VStack(spacing: 8) {
+                        if let lyrics = inlineLyrics, !lyrics.lines.isEmpty {
+                            let focusIdx = activeLyricIndex ?? 0
+                            let prevLine = focusIdx > 0 ? lyrics.lines[focusIdx - 1].text : nil
+                            let curLine = lyrics.lines[min(focusIdx, lyrics.lines.count - 1)].text
+                            let nextLine = (focusIdx + 1 < lyrics.lines.count) ? lyrics.lines[focusIdx + 1].text : nil
+
+                            if let prevLine, !prevLine.isEmpty {
+                                Text(prevLine)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Color.white.opacity(0.4))
+                                    .lineLimit(1)
+                            }
+
+                            Text(curLine.isEmpty ? "..." : curLine)
+                                .font(.headline.bold())
+                                .foregroundStyle(Color.white)
+                                .shadow(color: player.dominantColor.opacity(0.7), radius: 10)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.center)
+
+                            if let nextLine, !nextLine.isEmpty {
+                                Text(nextLine)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Color.white.opacity(0.4))
+                                    .lineLimit(1)
+                            }
+                        } else {
+                            HStack(spacing: 8) {
+                                Image(systemName: "quote.bubble")
+                                Text("Открыть текст песни и Genius")
+                                    .font(.subheadline.weight(.medium))
+                            }
+                            .foregroundStyle(Color.white.opacity(0.7))
+                            .padding(.vertical, 8)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 20)
+                    .padding(.horizontal, 18)
+                    .background(Color.white.opacity(0.07))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(Color.white.opacity(0.11), lineWidth: 0.8)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
+            // Sleek Glass Bottom Controls Bar (Lyrics, Queue, Sleep Timer)
+            HStack(spacing: 0) {
+                dockItem(icon: "quote.bubble", title: "Текст", highlighted: false) {
+                    showLyricsSheet = true
+                }
+
+                dockItem(icon: "list.bullet", title: "Очередь", highlighted: false) {
+                    showQueueSheet = true
+                }
+
+                dockItem(
+                    icon: "timer",
+                    title: sleepButtonLabel,
+                    highlighted: player.sleepTimerOption != .off
+                ) {
+                    showSleepSheet = true
+                }
+            }
+            .padding(.vertical, 12)
+            .padding(.horizontal, 8)
+            .background(Color.white.opacity(0.07))
+            .overlay(
+                Capsule().stroke(Color.white.opacity(0.11), lineWidth: 0.8)
+            )
+            .clipShape(Capsule())
+        }
+    }
+
+    private func dockItem(icon: String, title: String, highlighted: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .medium))
+                Text(title)
+                    .font(.caption2.weight(.medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(highlighted ? settings.accentColor : Color.white.opacity(0.78))
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var sleepButtonLabel: String {
+        switch player.sleepTimerOption {
+        case .off:
+            return "Таймер"
+        case .endOfTrack:
+            return "До конца"
+        case .minutes:
+            let mins = player.sleepTimerRemainingSeconds / 60
+            let secs = player.sleepTimerRemainingSeconds % 60
+            return String(format: "%02d:%02d", mins, secs)
+        }
+    }
+
+    private func loadInlineLyricsIfNeeded(for track: YMTrack) async {
+        inlineLyrics = nil
+        guard settings.showPlayerMiniLyrics else { return }
+        let token = await appState.api.currentToken()
+        inlineLyrics = try? await appState.lyricsService.fetchLyrics(for: track, token: token)
+    }
+}

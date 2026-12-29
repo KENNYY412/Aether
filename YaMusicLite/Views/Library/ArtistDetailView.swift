@@ -1,0 +1,179 @@
+import SwiftUI
+
+struct ArtistDetailView: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var player: AudioPlayerService
+
+    let artistId: String
+    let initialName: String?
+    @Binding var path: NavigationPath
+
+    @State private var detail: YMArtistDetail?
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if isLoading {
+                    ProgressView()
+                        .tint(Theme.accent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 60)
+                } else if let errorMessage {
+                    Text(errorMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.danger)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 40)
+                } else if let detail {
+                    VStack(spacing: 12) {
+                        CachedAsyncImage(urlString: detail.coverURL, cornerRadius: 80, placeholderIcon: "person.fill")
+                            .frame(width: 156, height: 156)
+                            .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+
+                        Text(detail.name)
+                            .font(.title2.bold())
+                            .foregroundStyle(Theme.foreground)
+                            .multilineTextAlignment(.center)
+
+                        if let statsLine = statsString(for: detail) {
+                            Text(statsLine)
+                                .font(.caption)
+                                .foregroundStyle(Theme.foregroundDim)
+                        }
+
+                        if !detail.genres.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(detail.genres.prefix(5), id: \.self) { genre in
+                                        Text(genre)
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(Theme.foregroundDim)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 4)
+                                            .background(Theme.surface2)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                            }
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await player.play(tracks: detail.popularTracks, startIndex: 0) }
+                            } label: {
+                                Label("Популярное", systemImage: "play.fill")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(Color.black)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Theme.accent)
+                                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(detail.popularTracks.isEmpty)
+
+                            Button {
+                                Task {
+                                    await player.startWave(
+                                        station: "artist:\(detail.id)",
+                                        name: "Волна: \(detail.name)"
+                                    )
+                                }
+                            } label: {
+                                Label("Волна", systemImage: "waveform")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Theme.foreground)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Theme.surface2)
+                                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 8)
+
+                    if !detail.popularTracks.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            SectionHeaderView(title: "Популярные треки")
+                            LazyVStack(spacing: 2) {
+                                ForEach(Array(detail.popularTracks.prefix(15).enumerated()), id: \.element.id) { idx, track in
+                                    TrackRowView(
+                                        track: track,
+                                        onTap: {
+                                            Task { await player.play(tracks: detail.popularTracks, startIndex: idx) }
+                                        },
+                                        onOpenAlbum: { albumId, title in
+                                            path.append(AppRoute.album(albumId, title))
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if !detail.albums.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            SectionHeaderView(title: "Альбомы")
+                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 14) {
+                                ForEach(detail.albums.prefix(20)) { album in
+                                    Button {
+                                        path.append(AppRoute.album(album.id, album.title))
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            CachedAsyncImage(urlString: album.coverURL, cornerRadius: 10)
+                                                .aspectRatio(1, contentMode: .fit)
+                                            Text(album.title)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(Theme.foreground)
+                                                .lineLimit(1)
+                                            if let year = album.year, year > 0 {
+                                                Text(String(year))
+                                                    .font(.caption)
+                                                    .foregroundStyle(Theme.foregroundDim)
+                                            }
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
+        }
+        .background(Theme.background.ignoresSafeArea())
+        .navigationTitle(detail?.name ?? initialName ?? "Артист")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await load()
+        }
+    }
+
+    private func statsString(for artist: YMArtistDetail) -> String? {
+        var parts: [String] = []
+        if let listeners = artist.listeners, listeners > 0 {
+            parts.append("\(YMTimeFormat.compactCount(listeners)) слушателей в месяц")
+        }
+        if let likes = artist.likes, likes > 0 {
+            parts.append("\(YMTimeFormat.compactCount(likes)) лайков")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " - ")
+    }
+
+    private func load() async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            detail = try await appState.api.artist(artistId: artistId)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+}

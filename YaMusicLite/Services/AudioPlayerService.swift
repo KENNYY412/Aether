@@ -1,0 +1,856 @@
+import AVFoundation
+import Combine
+import Foundation
+import MediaPlayer
+import SwiftUI
+import UIKit
+
+enum SleepTimerOption: Equatable {
+    case off
+    case endOfTrack
+    case minutes(Int)
+}
+
+@MainActor
+final class AudioPlayerService: ObservableObject {
+    @Published private(set) var queue: [YMTrack] = []
+    @Published private(set) var currentIndex: Int = 0
+    @Published private(set) var isPlaying: Bool = false
+    @Published private(set) var isLoadingTrack: Bool = false
+    @Published private(set) var currentTime: Double = 0
+    @Published private(set) var duration: Double = 0
+    @Published private(set) var isShuffle: Bool = false
+    @Published private(set) var repeatMode: YMRepeatMode = .off
+    @Published private(set) var isWave: Bool = false
+    @Published private(set) var stationId: String = YandexAPIClient.defaultStation
+    @Published private(set) var stationName: String = "Моя волна"
+    @Published private(set) var currentStreamInfo: YMStreamInfo?
+    @Published private(set) var dominantColor: Color = Color(hex: 0x3D3D45)
+    @Published private(set) var isCensorAvailableForCurrent: Bool = false
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var recentTracks: [YMTrack] = []
+
+    // Sleep timer state
+    @Published private(set) var sleepTimerOption: SleepTimerOption = .off
+    @Published private(set) var sleepTimerRemainingSeconds: Int = 0
+
+    var currentTrack: YMTrack? {
+        guard currentIndex >= 0, currentIndex < queue.count else { return nil }
+        return queue[currentIndex]
+    }
+
+    var onDislikeAITrack: ((YMTrack) async -> Void)?
+
+    private let api: YandexAPIClient
+    private let streamService = YandexStreamService()
+    private let settings: SettingsStore
+
+    private let avPlayer = AVPlayer()
+    private var originalQueue: [YMTrack] = []
+    private var timeObserverToken: Any?
+    private var itemEndObserver: NSObjectProtocol?
+    private var itemFailObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
+    private var loadGeneration: UInt64 = 0
+    private var wasPlayingBeforeInterruption = false
+
+    private var waveSessionId: String?
+    private var waveBatchId: String?
+    private var isExtendingWave = false
+
+    private var sleepTimerTask: Task<Void, Never>?
+    private var lastPersistedSecond: Int = -1
+    private var currentArtworkImage: UIImage?
+    private var currentArtworkTrackId: String?
+
+    init(api: YandexAPIClient, settings: SettingsStore) {
+        self.api = api
+        self.settings = settings
+        self.recentTracks = PersistenceStore.loadRecentTracks()
+
+        avPlayer.automaticallyWaitsToMinimizeStalling = true
+        configureAudioSession()
+        configureRemoteCommands()
+        observePlayerAndSession()
+        restorePersistedSession()
+    }
+
+    deinit {
+        if let token = timeObserverToken {
+            avPlayer.removeTimeObserver(token)
+        }
+        if let obs = itemEndObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = itemFailObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = interruptionObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = routeChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    // MARK: - Audio Session & System Integration
+
+    private func configureAudioSession() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setActive(true)
+        } catch {
+            // Non-fatal on simulator or restricted audio environments.
+        }
+    }
+
+    private func activateAudioSession() {
+        try? AVAudioSession.sharedInstance().setActive(true)
+    }
+
+    private func configureRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+
+        center.playCommand.isEnabled = true
+        center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.play()
+            }
+            return .success
+        }
+
+        center.pauseCommand.isEnabled = true
+        center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.pause()
+            }
+            return .success
+        }
+
+        center.togglePlayPauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.togglePlayPause()
+            }
+            return .success
+        }
+
+        center.nextTrackCommand.isEnabled = true
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.next(autoFinished: false)
+            }
+            return .success
+        }
+
+        center.previousTrackCommand.isEnabled = true
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.previous()
+            }
+            return .success
+        }
+
+        center.changePlaybackPositionCommand.isEnabled = true
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            Task { @MainActor [weak self] in
+                self?.seek(to: posEvent.positionTime)
+            }
+            return .success
+        }
+    }
+
+    private func observePlayerAndSession() {
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        timeObserverToken = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let secs = time.seconds
+                if secs.isFinite && secs >= 0 {
+                    self.currentTime = secs
+                    let intSec = Int(secs)
+                    if intSec != self.lastPersistedSecond && intSec % 10 == 0 {
+                        self.lastPersistedSecond = intSec
+                        self.persistSession()
+                    }
+                }
+                if let itemDur = self.avPlayer.currentItem?.duration.seconds, itemDur.isFinite, itemDur > 0 {
+                    if abs(self.duration - itemDur) > 0.5 {
+                        self.duration = itemDur
+                        self.updateNowPlayingInfo()
+                    }
+                }
+            }
+        }
+
+        itemEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let finishedItem = notification.object as? AVPlayerItem,
+                      finishedItem === self.avPlayer.currentItem else { return }
+                if self.sleepTimerOption == .endOfTrack {
+                    self.cancelSleepTimer()
+                    self.pause()
+                    return
+                }
+                await self.next(autoFinished: true)
+            }
+        }
+
+        itemFailObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let failedItem = notification.object as? AVPlayerItem,
+                      failedItem === self.avPlayer.currentItem else { return }
+                self.isPlaying = false
+                self.errorMessage = "Поток прервался. Попробуйте снова."
+                self.updateNowPlayingInfo()
+            }
+        }
+
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let typeVal = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let optionsVal = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+            Task { @MainActor [weak self] in
+                guard let self, let typeVal, let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
+                switch type {
+                case .began:
+                    self.wasPlayingBeforeInterruption = self.isPlaying
+                    self.avPlayer.pause()
+                    self.isPlaying = false
+                    self.updateNowPlayingInfo()
+                case .ended:
+                    if let optionsVal {
+                        let options = AVAudioSession.InterruptionOptions(rawValue: optionsVal)
+                        if options.contains(.shouldResume) && self.wasPlayingBeforeInterruption {
+                            self.play()
+                        }
+                    }
+                    self.wasPlayingBeforeInterruption = false
+                @unknown default:
+                    break
+                }
+            }
+        }
+
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let reasonVal = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            Task { @MainActor [weak self] in
+                guard let self, let reasonVal,
+                      let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal) else { return }
+                if reason == .oldDeviceUnavailable && self.isPlaying {
+                    self.pause()
+                }
+            }
+        }
+    }
+
+    // MARK: - Public Playback API
+
+    func play(tracks: [YMTrack], startIndex: Int = 0) async {
+        let valid = tracks.filter { !$0.id.isEmpty }
+        guard !valid.isEmpty else { return }
+        let clampedIndex = max(0, min(startIndex, valid.count - 1))
+
+        isWave = false
+        waveSessionId = nil
+        waveBatchId = nil
+        originalQueue = valid
+
+        if isShuffle {
+            let chosen = valid[clampedIndex]
+            var rest = valid.enumerated().filter { $0.offset != clampedIndex }.map { $0.element }
+            rest.shuffle()
+            queue = [chosen] + rest
+            currentIndex = 0
+        } else {
+            queue = valid
+            currentIndex = clampedIndex
+        }
+
+        await loadCurrentTrack(autoplay: true, startAt: 0)
+    }
+
+    func startWave(station: String = YandexAPIClient.defaultStation, name: String = "Моя волна") async {
+        errorMessage = nil
+        isLoadingTrack = true
+        isWave = true
+        stationId = station
+        stationName = name
+        waveSessionId = nil
+        waveBatchId = nil
+
+        do {
+            let response = try await api.waveSession(station: station, sessionId: nil, queue: [])
+            guard !response.tracks.isEmpty else {
+                isLoadingTrack = false
+                errorMessage = "Волна не вернула треков. Попробуйте еще раз."
+                return
+            }
+            waveSessionId = response.radioSessionId
+            waveBatchId = response.batchId
+            queue = dedupeTracks(response.tracks)
+            originalQueue = queue
+            currentIndex = 0
+            isShuffle = false
+
+            await api.sendWaveFeedback(station: station, type: "radioStarted")
+            await loadCurrentTrack(autoplay: true, startAt: 0)
+        } catch {
+            isLoadingTrack = false
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func togglePlayPause() {
+        if isPlaying {
+            pause()
+        } else {
+            play()
+        }
+    }
+
+    func play() {
+        guard currentTrack != nil else { return }
+        if avPlayer.currentItem == nil {
+            let resumeAt = currentTime
+            Task {
+                await loadCurrentTrack(autoplay: true, startAt: resumeAt)
+            }
+            return
+        }
+        activateAudioSession()
+        avPlayer.play()
+        isPlaying = true
+        updateNowPlayingInfo()
+    }
+
+    func pause() {
+        avPlayer.pause()
+        isPlaying = false
+        persistSession()
+        updateNowPlayingInfo()
+    }
+
+    func stopAndClear() {
+        loadGeneration &+= 1
+        avPlayer.pause()
+        avPlayer.replaceCurrentItem(with: nil)
+        queue = []
+        originalQueue = []
+        currentIndex = 0
+        isPlaying = false
+        isLoadingTrack = false
+        currentTime = 0
+        duration = 0
+        currentStreamInfo = nil
+        isWave = false
+        waveSessionId = nil
+        waveBatchId = nil
+        cancelSleepTimer()
+        PersistenceStore.clearSession()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    func seek(to seconds: Double) {
+        guard seconds.isFinite else { return }
+        let clamped = max(0, min(seconds, max(duration, 1)))
+        currentTime = clamped
+        let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
+        avPlayer.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.updateNowPlayingInfo()
+            }
+        }
+    }
+
+    func next(autoFinished: Bool = false) async {
+        if autoFinished && repeatMode == .one {
+            seek(to: 0)
+            play()
+            return
+        }
+
+        if isWave, let current = currentTrack {
+            let played = currentTime
+            let sid = stationId
+            let bid = waveBatchId
+            Task {
+                await api.sendWaveFeedback(
+                    station: sid,
+                    type: autoFinished ? "trackFinished" : "skip",
+                    trackId: current.id,
+                    batchId: bid,
+                    totalPlayedSeconds: played
+                )
+            }
+        }
+
+        if isWave && currentIndex >= queue.count - 2 {
+            await extendWave()
+        }
+
+        if currentIndex + 1 < queue.count {
+            currentIndex += 1
+            await loadCurrentTrack(autoplay: true, startAt: 0)
+            return
+        }
+
+        if !queue.isEmpty && repeatMode == .all {
+            currentIndex = 0
+            await loadCurrentTrack(autoplay: true, startAt: 0)
+            return
+        }
+
+        pause()
+        seek(to: 0)
+    }
+
+    func previous() async {
+        if currentTime > 3.0 {
+            seek(to: 0)
+            return
+        }
+        if currentIndex > 0 {
+            currentIndex -= 1
+            await loadCurrentTrack(autoplay: true, startAt: 0)
+        } else if !queue.isEmpty && repeatMode == .all {
+            currentIndex = queue.count - 1
+            await loadCurrentTrack(autoplay: true, startAt: 0)
+        } else {
+            seek(to: 0)
+        }
+    }
+
+    func toggleShuffle() {
+        isShuffle.toggle()
+        guard let current = currentTrack else { return }
+
+        if isShuffle {
+            originalQueue = queue
+            var rest = queue.enumerated().filter { $0.offset != currentIndex }.map { $0.element }
+            rest.shuffle()
+            queue = [current] + rest
+            currentIndex = 0
+        } else if !originalQueue.isEmpty {
+            queue = originalQueue
+            currentIndex = originalQueue.firstIndex(where: { $0.id == current.id }) ?? 0
+        }
+        persistSession()
+    }
+
+    func cycleRepeatMode() {
+        repeatMode = repeatMode.next()
+        persistSession()
+    }
+
+    // MARK: - Queue Operations
+
+    func playNext(_ track: YMTrack) {
+        if queue.isEmpty {
+            Task { await play(tracks: [track], startIndex: 0) }
+            return
+        }
+        let insertIndex = min(currentIndex + 1, queue.count)
+        queue.insert(track, at: insertIndex)
+        originalQueue.append(track)
+        persistSession()
+    }
+
+    func addToQueue(_ track: YMTrack) {
+        if queue.isEmpty {
+            Task { await play(tracks: [track], startIndex: 0) }
+            return
+        }
+        queue.append(track)
+        originalQueue.append(track)
+        persistSession()
+    }
+
+    func jumpToQueueIndex(_ index: Int) async {
+        guard index >= 0, index < queue.count else { return }
+        currentIndex = index
+        await loadCurrentTrack(autoplay: true, startAt: 0)
+    }
+
+    func removeFromQueue(at offsets: IndexSet) {
+        for idx in offsets.sorted(by: >) {
+            guard idx >= 0, idx < queue.count, idx != currentIndex else { continue }
+            queue.remove(at: idx)
+            if idx < currentIndex {
+                currentIndex -= 1
+            }
+        }
+        persistSession()
+    }
+
+    func moveQueueItems(from source: IndexSet, to destination: Int) {
+        let currentId = currentTrack?.id
+        queue.move(fromOffsets: source, toOffset: destination)
+        if let currentId, let newIdx = queue.firstIndex(where: { $0.id == currentId }) {
+            currentIndex = newIdx
+        }
+        persistSession()
+    }
+
+    func clearStreamCache() async {
+        await streamService.clearCache()
+    }
+
+    func toggleCensorVersionForCurrent() async -> Bool {
+        guard let track = currentTrack else { return false }
+        let nowPrefersOriginal = await CensorBypassService.shared.togglePreferOriginal(for: track.id)
+        let resumeAt = currentTime
+        let wasPlaying = isPlaying
+        await loadCurrentTrack(autoplay: wasPlaying, startAt: resumeAt)
+        return nowPrefersOriginal
+    }
+
+    func downloadTrackToCache(_ track: YMTrack) async -> Bool {
+        let token = await api.currentToken()
+        guard !token.isEmpty else { return false }
+        let quality = settings.audioQuality
+        let limitBytes = UInt64(settings.cacheLimitMB) * 1024 * 1024
+        do {
+            let info = try await streamService.resolveStream(
+                trackId: track.id,
+                quality: quality,
+                token: token,
+                censorBypassEnabled: settings.censorBypassEnabled
+            )
+            await AudioDiskCache.shared.cacheAudioInBackground(
+                from: info.url,
+                trackId: track.id,
+                quality: quality,
+                codec: info.codec,
+                maxBytes: limitBytes
+            )
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: - Sleep Timer
+
+    func setSleepTimer(_ option: SleepTimerOption) {
+        sleepTimerTask?.cancel()
+        sleepTimerTask = nil
+        sleepTimerOption = option
+
+        switch option {
+        case .off, .endOfTrack:
+            sleepTimerRemainingSeconds = 0
+        case .minutes(let mins):
+            sleepTimerRemainingSeconds = max(1, mins) * 60
+            sleepTimerTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard let self, !Task.isCancelled else { return }
+                    if self.sleepTimerRemainingSeconds > 1 {
+                        self.sleepTimerRemainingSeconds -= 1
+                    } else {
+                        self.sleepTimerRemainingSeconds = 0
+                        self.sleepTimerOption = .off
+                        self.pause()
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    func cancelSleepTimer() {
+        setSleepTimer(.off)
+    }
+
+    // MARK: - Wave Extension
+
+    private func extendWave() async {
+        guard isWave, !isExtendingWave else { return }
+        isExtendingWave = true
+        defer { isExtendingWave = false }
+
+        let tailIds = queue.suffix(10).map { $0.id }
+        do {
+            let resp = try await api.waveSession(
+                station: stationId,
+                sessionId: waveSessionId,
+                queue: tailIds
+            )
+            if let sid = resp.radioSessionId { waveSessionId = sid }
+            if let bid = resp.batchId { waveBatchId = bid }
+            let existingIds = Set(queue.map { $0.id })
+            let additions = resp.tracks.filter { !existingIds.contains($0.id) }
+            if !additions.isEmpty {
+                queue.append(contentsOf: additions)
+                originalQueue = queue
+            }
+        } catch {
+            // Keep existing queue intact if wave extend fails transiently.
+        }
+    }
+
+    // MARK: - Core Loading Pipeline
+
+    private func loadCurrentTrack(autoplay: Bool, startAt: Double) async {
+        guard let track = currentTrack else { return }
+
+        loadGeneration &+= 1
+        let gen = loadGeneration
+        isLoadingTrack = true
+        errorMessage = nil
+        currentTime = startAt
+        duration = track.durationSeconds
+        currentStreamInfo = nil
+
+        // AI filter check if enabled (ported from mashiro slopless.art check)
+        if settings.aiTrackAction != .none && autoplay {
+            let isAI = await AIFilterService.shared.isAITrack(track)
+            guard gen == loadGeneration else { return }
+            if isAI {
+                if settings.aiTrackAction == .dislike {
+                    await onDislikeAITrack?(track)
+                }
+                if currentIndex + 1 < queue.count || isWave {
+                    await next(autoFinished: false)
+                    return
+                }
+            }
+        }
+
+        let token = await api.currentToken()
+        guard !token.isEmpty else {
+            isLoadingTrack = false
+            errorMessage = YMAPIError.missingToken.localizedDescription
+            return
+        }
+
+        let quality = settings.audioQuality
+        let censorEnabled = settings.censorBypassEnabled
+        let cacheEnabled = settings.audioCacheEnabled
+        let cacheLimitBytes = UInt64(settings.cacheLimitMB) * 1024 * 1024
+
+        do {
+            let playerItem: AVPlayerItem
+            let resolvedInfo: YMStreamInfo
+
+            // Prefer local cached audio if available (unless censor bypass applies to this track)
+            let knownCensored = await CensorBypassService.shared.isKnownCensored(track.id)
+            let prefersOrig = await CensorBypassService.shared.prefersOriginal(for: track.id)
+            isCensorAvailableForCurrent = knownCensored
+            let willUseCensorReplacement = censorEnabled && knownCensored && !prefersOrig
+
+            if cacheEnabled, !willUseCensorReplacement,
+               let localURL = await AudioDiskCache.shared.cachedFileURL(trackId: track.id, quality: quality) {
+                let asset = AVURLAsset(url: localURL)
+                playerItem = AVPlayerItem(asset: asset)
+                resolvedInfo = YMStreamInfo(
+                    trackId: track.id,
+                    url: localURL,
+                    codec: localURL.pathExtension.isEmpty ? quality.shortTitle : localURL.pathExtension,
+                    bitrate: 0,
+                    source: "cache",
+                    isCensorReplaced: false
+                )
+            } else {
+                let info = try await streamService.resolveStream(
+                    trackId: track.id,
+                    quality: quality,
+                    token: token,
+                    censorBypassEnabled: censorEnabled
+                )
+                guard gen == loadGeneration else { return }
+                let headers = [
+                    "X-Yandex-Music-Client": YandexAPIClient.musicClientHeader,
+                    "User-Agent": "Yandex-Music-API"
+                ]
+                let asset = AVURLAsset(
+                    url: info.url,
+                    options: ["AVURLAssetHTTPHeaderFieldsKey": headers]
+                )
+                playerItem = AVPlayerItem(asset: asset)
+                resolvedInfo = info
+
+                if cacheEnabled && !info.isCensorReplaced {
+                    await AudioDiskCache.shared.cacheAudioInBackground(
+                        from: info.url,
+                        trackId: track.id,
+                        quality: quality,
+                        codec: info.codec,
+                        maxBytes: cacheLimitBytes
+                    )
+                }
+            }
+
+            guard gen == loadGeneration else { return }
+
+            currentStreamInfo = resolvedInfo
+            avPlayer.replaceCurrentItem(with: playerItem)
+            if startAt > 0 {
+                let cm = CMTime(seconds: startAt, preferredTimescale: 600)
+                _ = await avPlayer.seek(to: cm)
+            }
+
+            if autoplay {
+                activateAudioSession()
+                avPlayer.play()
+                isPlaying = true
+            } else {
+                avPlayer.pause()
+                isPlaying = false
+            }
+
+            isLoadingTrack = false
+            recordRecentTrack(track)
+            persistSession()
+            updateNowPlayingInfo()
+            loadArtworkForNowPlaying(track: track)
+
+            if isWave && autoplay {
+                let sid = stationId
+                let bid = waveBatchId
+                Task {
+                    await api.sendWaveFeedback(
+                        station: sid,
+                        type: "trackStarted",
+                        trackId: track.id,
+                        batchId: bid
+                    )
+                }
+                if currentIndex >= queue.count - 2 {
+                    Task { [weak self] in
+                        await self?.extendWave()
+                    }
+                }
+            }
+        } catch {
+            guard gen == loadGeneration else { return }
+            isLoadingTrack = false
+            isPlaying = false
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Now Playing Info
+
+    private func updateNowPlayingInfo() {
+        guard let track = currentTrack else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: track.title,
+            MPMediaItemPropertyArtist: track.artistNames,
+            MPMediaItemPropertyPlaybackDuration: duration > 0 ? duration : track.durationSeconds,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+        ]
+
+        if let albumTitle = track.albumTitle, !albumTitle.isEmpty {
+            info[MPMediaItemPropertyAlbumTitle] = albumTitle
+        }
+
+        if currentArtworkTrackId == track.id, let image = currentArtworkImage {
+            let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            info[MPMediaItemPropertyArtwork] = artwork
+        }
+
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func loadArtworkForNowPlaying(track: YMTrack) {
+        let urlStr = track.coverURLLarge ?? track.coverURL
+        let trackId = track.id
+        Task { [weak self] in
+            async let imageReq = ImageCache.shared.image(for: urlStr)
+            async let colorReq = ArtworkColorExtractor.shared.dominantColor(
+                for: track.coverURL ?? urlStr,
+                fallback: Color(hex: 0x3D3D45)
+            )
+            let (image, extracted) = await (imageReq, colorReq)
+            await MainActor.run {
+                guard let self, self.currentTrack?.id == trackId else { return }
+                self.currentArtworkTrackId = trackId
+                self.currentArtworkImage = image
+                withAnimation(.easeInOut(duration: 0.45)) {
+                    self.dominantColor = extracted
+                }
+                self.updateNowPlayingInfo()
+            }
+        }
+    }
+
+    // MARK: - Persistence & Recents
+
+    func persistSession() {
+        guard !queue.isEmpty else { return }
+        let session = PersistedPlaybackSession(
+            queue: Array(queue.prefix(150)),
+            originalQueue: Array(originalQueue.prefix(150)),
+            currentIndex: min(currentIndex, max(0, min(queue.count, 150) - 1)),
+            positionSeconds: currentTime,
+            isShuffle: isShuffle,
+            repeatMode: repeatMode,
+            isWave: isWave,
+            stationId: stationId,
+            stationName: stationName
+        )
+        PersistenceStore.saveSession(session)
+    }
+
+    private func restorePersistedSession() {
+        guard let saved = PersistenceStore.loadSession(), !saved.queue.isEmpty else { return }
+        queue = saved.queue
+        originalQueue = saved.originalQueue.isEmpty ? saved.queue : saved.originalQueue
+        currentIndex = max(0, min(saved.currentIndex, saved.queue.count - 1))
+        currentTime = saved.positionSeconds
+        duration = saved.queue[currentIndex].durationSeconds
+        isShuffle = saved.isShuffle
+        repeatMode = saved.repeatMode
+        isWave = saved.isWave
+        if let sid = saved.stationId { stationId = sid }
+        if let sname = saved.stationName { stationName = sname }
+        isPlaying = false
+        updateNowPlayingInfo()
+        if let current = currentTrack {
+            loadArtworkForNowPlaying(track: current)
+        }
+    }
+
+    private func recordRecentTrack(_ track: YMTrack) {
+        recentTracks.removeAll { $0.id == track.id }
+        recentTracks.insert(track, at: 0)
+        if recentTracks.count > 40 {
+            recentTracks = Array(recentTracks.prefix(40))
+        }
+        PersistenceStore.saveRecentTracks(recentTracks)
+    }
+
+    private func dedupeTracks(_ list: [YMTrack]) -> [YMTrack] {
+        var seen: Set<String> = []
+        return list.filter { seen.insert($0.id).inserted }
+    }
+}
