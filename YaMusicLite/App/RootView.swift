@@ -36,7 +36,12 @@ struct RootView: View {
                 .environmentObject(appState.player)
                 .environmentObject(appState.settings)
         }
-        .sheet(isPresented: $appState.showSettings) {
+        .sheet(isPresented: $appState.showSettings, onDismiss: {
+            if appState.pendingShowOnboarding {
+                appState.pendingShowOnboarding = false
+                appState.showOnboarding = true
+            }
+        }) {
             SettingsView()
                 .environmentObject(appState)
                 .environmentObject(appState.player)
@@ -100,6 +105,18 @@ private struct MainTabScaffold: View {
         .animation(.easeInOut(duration: 0.22), value: appState.batchDownloadProgress != nil)
         .onChange(of: appState.selectedTab) { _ in
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+        .onAppear {
+            if !appState.settings.hasCompletedOnboarding {
+                appState.showOnboarding = true
+            }
+        }
+        .fullScreenCover(isPresented: $appState.showOnboarding) {
+            OnboardingView {
+                appState.settings.hasCompletedOnboarding = true
+                appState.showOnboarding = false
+            }
+            .environmentObject(appState.settings)
         }
         .background(Theme.background.ignoresSafeArea())
     }

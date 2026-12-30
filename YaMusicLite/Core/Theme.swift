@@ -42,7 +42,7 @@ enum Theme {
     }
 
     private static let prodTagRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"(?i)(\s*[\(\[]\s*prod\.?[^\)\]]*[\)\]]|\s+prod\.?\s+by\s+.+|\s+prod\.\s+.+)"#
+        pattern: #"(?i)(\s*[\(\[]\s*prod(?:\.|\s)[^\)\]]*[\)\]]|\s+prod\.?\s+by\s+.+|\s+prod\.\s+.+)"#
     )
 
     /// Returns a styled AttributedString where "(prod. ...)" / "[prod. ...]" / "prod. by ..." suffixes

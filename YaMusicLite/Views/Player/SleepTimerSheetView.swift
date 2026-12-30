@@ -69,12 +69,21 @@ struct SleepTimerSheetView: View {
                                 .background(Theme.surface2)
                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 .onChange(of: customMinutesText) { newValue in
-                                    let digits = String(newValue.filter(\.isNumber).prefix(3))
+                                    var digits = String(newValue.filter(\.isNumber).prefix(3))
+                                    while digits.count > 1 && digits.hasPrefix("0") {
+                                        digits.removeFirst()
+                                    }
+                                    if digits == "0" {
+                                        digits = ""
+                                    }
+                                    if let val = Int(digits), val > 480 {
+                                        digits = "480"
+                                        customMinutes = 480
+                                    } else if let val = Int(digits), val >= 1 {
+                                        customMinutes = val
+                                    }
                                     if digits != newValue {
                                         customMinutesText = digits
-                                    }
-                                    if let val = Int(digits), val >= 1 {
-                                        customMinutes = min(480, val)
                                     }
                                 }
 

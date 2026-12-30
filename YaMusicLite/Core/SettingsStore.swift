@@ -24,6 +24,7 @@ final class SettingsStore: ObservableObject {
         static let crossfadeSeconds = "ym_crossfade_seconds_v1"
         static let preloadNextTrack = "ym_preload_next_track_v1"
         static let autoDownloadLikedTracks = "aether_auto_download_liked_v1"
+        static let hasCompletedOnboarding = "aether_onboarding_completed_v1"
         static let geniusTokenBackup = "aether_genius_token_backup_v1"
     }
 
@@ -90,6 +91,10 @@ final class SettingsStore: ObservableObject {
 
     @Published var autoDownloadLikedTracks: Bool {
         didSet { defaults.set(autoDownloadLikedTracks, forKey: Keys.autoDownloadLikedTracks) }
+    }
+
+    @Published var hasCompletedOnboarding: Bool {
+        didSet { defaults.set(hasCompletedOnboarding, forKey: Keys.hasCompletedOnboarding) }
     }
 
     @Published var hasGeniusToken: Bool
@@ -173,6 +178,7 @@ final class SettingsStore: ObservableObject {
         }
 
         self.autoDownloadLikedTracks = defaults.bool(forKey: Keys.autoDownloadLikedTracks)
+        self.hasCompletedOnboarding = defaults.bool(forKey: Keys.hasCompletedOnboarding)
 
         if let kcToken = KeychainStore.load(.geniusAccessToken), !kcToken.isEmpty {
             if defaults.string(forKey: Keys.geniusTokenBackup) != kcToken {

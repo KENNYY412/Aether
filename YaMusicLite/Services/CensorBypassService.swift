@@ -27,6 +27,7 @@ actor CensorBypassService {
     private var trackMap: [String: String] = [:]
     private var loaded = false
     private var lastFailedAttempt: Date?
+    private var inFlightReports: Set<String> = []
     private let cacheFileURL: URL
     private let preferOriginalKey = "ym_censor_prefer_original_ids"
     private let reportedTrackIDsKey = "aether_reported_censor_ids_v1"
@@ -44,10 +45,12 @@ actor CensorBypassService {
             return .failed
         }
 
-        var reported = Set(UserDefaults.standard.stringArray(forKey: reportedTrackIDsKey) ?? [])
-        if reported.contains(baseId) {
+        let alreadySaved = Set(UserDefaults.standard.stringArray(forKey: reportedTrackIDsKey) ?? [])
+        if alreadySaved.contains(baseId) || inFlightReports.contains(baseId) {
             return .alreadyReported
         }
+        inFlightReports.insert(baseId)
+        defer { inFlightReports.remove(baseId) }
 
         let payload: [String: Any] = [
             "track_id": numericId,
@@ -73,8 +76,9 @@ actor CensorBypassService {
             return .failed
         }
 
-        reported.insert(baseId)
-        UserDefaults.standard.set(Array(reported), forKey: reportedTrackIDsKey)
+        var latestReported = Set(UserDefaults.standard.stringArray(forKey: reportedTrackIDsKey) ?? [])
+        latestReported.insert(baseId)
+        UserDefaults.standard.set(Array(latestReported), forKey: reportedTrackIDsKey)
         return .sent
     }
 

@@ -87,6 +87,7 @@ final class AudioPlayerService: ObservableObject {
     private var isExtendingWave = false
     private var waveGeneration: UInt64 = 0
     private var externalFallbackAttemptedTrackId: String? = nil
+    private var activeExternalTempFileURL: URL? = nil
     private var waveHistoryOrder: [String] = []
     private var waveHistorySet: Set<String> = []
     private var waveNeedsRefreshOnResume = false
@@ -120,6 +121,9 @@ final class AudioPlayerService: ObservableObject {
     }
 
     deinit {
+        if let tmp = activeExternalTempFileURL {
+            try? FileManager.default.removeItem(at: tmp)
+        }
         itemStatusCancellable?.cancel()
         preloadTask?.cancel()
         crossfadeTask?.cancel()
@@ -420,7 +424,7 @@ final class AudioPlayerService: ObservableObject {
                             )
                         }
                     } else if track.isExternal && self.externalFallbackAttemptedTrackId != track.id {
-                        // External stream (YouTube/SC) failed to open directly -> assemble to local temp file and retry once!
+                        // External stream (YouTube/SC) failed to open directly -> assemble to local temp file off-main and retry once!
                         self.externalFallbackAttemptedTrackId = track.id
                         self.errorMessage = nil
                         self.isLoadingTrack = true
@@ -430,12 +434,21 @@ final class AudioPlayerService: ObservableObject {
                             await ExternalAudioService.shared.invalidateCache(for: track.id)
                             do {
                                 let downloaded = try await ExternalAudioService.shared.downloadExternalAudio(for: track)
-                                let tmpDir = FileManager.default.temporaryDirectory
+                                guard self.loadGeneration == generation else { return }
                                 let ext = downloaded.ext.isEmpty ? "m4a" : downloaded.ext
                                 let safeId = track.id.replacingOccurrences(of: ":", with: "_")
-                                let tmpFile = tmpDir.appendingPathComponent("aether_ext_\(safeId).\(ext)")
-                                try downloaded.data.write(to: tmpFile, options: .atomic)
-                                guard self.loadGeneration == generation else { return }
+                                let tmpFile = FileManager.default.temporaryDirectory
+                                    .appendingPathComponent("aether_ext_\(safeId)_\(generation).\(ext)")
+                                let bytes = downloaded.data
+                                try await Task.detached(priority: .utility) {
+                                    try bytes.write(to: tmpFile, options: .atomic)
+                                }.value
+                                guard self.loadGeneration == generation else {
+                                    try? FileManager.default.removeItem(at: tmpFile)
+                                    return
+                                }
+                                self.cleanupActiveExternalTempFile()
+                                self.activeExternalTempFileURL = tmpFile
                                 let fallbackInfo = YMStreamInfo(
                                     trackId: track.id,
                                     url: tmpFile,
@@ -444,12 +457,12 @@ final class AudioPlayerService: ObservableObject {
                                     source: track.id.hasPrefix("yt:") ? "YouTube" : "SoundCloud",
                                     isCensorReplaced: false
                                 )
-                                let item = AVPlayerItem(asset: AVURLAsset(url: tmpFile))
-                                item.audioTimePitchAlgorithm = .timeDomain
-                                self.startPreparedItem(item, info: fallbackInfo, track: track, generation: generation, autoplay: autoplay, useCrossfade: false)
                                 if resumeAt > 0 {
                                     self.pendingSeekTime = resumeAt
                                 }
+                                let item = AVPlayerItem(asset: AVURLAsset(url: tmpFile))
+                                item.audioTimePitchAlgorithm = .timeDomain
+                                self.startPreparedItem(item, info: fallbackInfo, track: track, generation: generation, autoplay: autoplay, useCrossfade: false)
                             } catch {
                                 guard self.loadGeneration == generation else { return }
                                 self.isPlaying = false
@@ -618,7 +631,13 @@ final class AudioPlayerService: ObservableObject {
                     sessionId: sessionId,
                     queue: delivered
                 )
-                guard waveGen == loadGeneration else { return }
+                guard waveGen == loadGeneration else {
+                    if myWaveGen == waveGeneration {
+                        stationId = prevStationId
+                        stationName = prevStationName
+                    }
+                    return
+                }
                 if let sid = response.radioSessionId, !sid.isEmpty {
                     sessionId = sid
                 }
@@ -689,7 +708,13 @@ final class AudioPlayerService: ObservableObject {
             }
             await loadCurrentTrack(autoplay: true, startAt: 0)
         } catch {
-            guard waveGen == loadGeneration else { return }
+            guard waveGen == loadGeneration else {
+                if myWaveGen == waveGeneration {
+                    stationId = prevStationId
+                    stationName = prevStationName
+                }
+                return
+            }
             stationId = prevStationId
             stationName = prevStationName
             isLoadingTrack = false
@@ -758,6 +783,7 @@ final class AudioPlayerService: ObservableObject {
         isSeeking = false
         avPlayer.pause()
         avPlayer.replaceCurrentItem(with: nil)
+        cleanupActiveExternalTempFile()
         queue = []
         originalQueue = []
         currentIndex = 0
@@ -1162,6 +1188,13 @@ final class AudioPlayerService: ObservableObject {
 
     // MARK: - Core Loading Pipeline
 
+    private func cleanupActiveExternalTempFile() {
+        if let tmp = activeExternalTempFileURL {
+            activeExternalTempFileURL = nil
+            try? FileManager.default.removeItem(at: tmp)
+        }
+    }
+
     private func loadCurrentTrack(
         autoplay: Bool,
         startAt: Double,
@@ -1179,6 +1212,8 @@ final class AudioPlayerService: ObservableObject {
 
         loadGeneration &+= 1
         let gen = loadGeneration
+        isStartingWave = false
+        cleanupActiveExternalTempFile()
         itemStatusCancellable?.cancel()
         itemStatusCancellable = nil
         isSeeking = false

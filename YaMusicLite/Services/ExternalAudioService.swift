@@ -734,7 +734,8 @@ actor ExternalAudioService {
         }
 
         let adaptive = root["streamingData"]?["adaptiveFormats"]?.arrayValue ?? []
-        var bestAudio: (url: URL, bitrate: Int64)?
+        var bestDefaultAudio: (url: URL, bitrate: Int64)?
+        var bestAnyAudio: (url: URL, bitrate: Int64)?
         for item in adaptive {
             let mime = item["mimeType"]?.strictString ?? ""
             guard mime.contains("audio/mp4"),
@@ -744,10 +745,17 @@ actor ExternalAudioService {
                 continue
             }
             let br = item["bitrate"]?.intValue ?? 0
-            if bestAudio == nil || br > (bestAudio?.bitrate ?? 0) {
-                bestAudio = (parsedURL, br)
+            let isDefault = item["audioTrack"]?["audioIsDefault"]?.boolValue ?? true
+            if isDefault {
+                if bestDefaultAudio == nil || br > (bestDefaultAudio?.bitrate ?? 0) {
+                    bestDefaultAudio = (parsedURL, br)
+                }
+            }
+            if bestAnyAudio == nil || br > (bestAnyAudio?.bitrate ?? 0) {
+                bestAnyAudio = (parsedURL, br)
             }
         }
+        let bestAudio = bestDefaultAudio ?? bestAnyAudio
 
         let hlsURL = (root["streamingData"]?["hlsManifestUrl"]?.strictString).flatMap(URL.init(string:))
         return (bestAudio?.url, hlsURL)
@@ -786,14 +794,20 @@ actor ExternalAudioService {
 
         let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+        guard lines.contains(where: { $0.hasPrefix("#EXTM3U") }) else {
+            throw YMAPIError.network("Некорректный HLS-плейлист")
+        }
+
         // Reject encrypted HLS streams (SoundCloud public tracks are unencrypted)
         if lines.contains(where: { $0.hasPrefix("#EXT-X-KEY:") && !$0.contains("METHOD=NONE") }) {
             throw YMAPIError.network("Зашифрованный поток не поддерживается для офлайн-загрузки")
         }
 
-        // If this is a master playlist, pick the dedicated AUDIO rendition first, or the lowest-bandwidth variant
-        if lines.contains(where: { $0.hasPrefix("#EXT-X-MEDIA:") && $0.contains("TYPE=AUDIO") }) {
-            for line in lines where line.hasPrefix("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO") {
+        // If this is a master playlist, prefer DEFAULT=YES AUDIO rendition first, then any AUDIO rendition
+        let audioRenditions = lines.filter { $0.hasPrefix("#EXT-X-MEDIA:") && $0.contains("TYPE=AUDIO") }
+        if !audioRenditions.isEmpty {
+            let orderedRenditions = audioRenditions.filter { $0.contains("DEFAULT=YES") } + audioRenditions
+            for line in orderedRenditions {
                 if let uri = Self.extractQuotedAttribute(named: "URI", from: line),
                    let childURL = URL(string: uri, relativeTo: playlistURL)?.absoluteURL {
                     return try await downloadHLSPlaylistAudio(playlistURL: childURL, userAgent: userAgent, depth: depth + 1)

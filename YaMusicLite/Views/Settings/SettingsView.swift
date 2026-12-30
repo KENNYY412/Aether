@@ -297,6 +297,7 @@ struct SettingsView: View {
                                 .background(settings.accentColor.opacity(0.12))
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
+                            .buttonStyle(.plain)
                         }
 
                         Text("Зайди по ссылке -> создай API Client -> нажми «Generate Access Token» -> скопируй и вставь сюда.")
@@ -350,6 +351,21 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Button {
+                        appState.pendingShowOnboarding = true
+                        dismiss()
+                    } label: {
+                        HStack {
+                            Label("Показать обучение", systemImage: "sparkles")
+                                .foregroundStyle(Theme.foreground)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(Theme.foregroundFaint)
+                        }
+                    }
+                    .listRowBackground(Theme.surface)
+
                     HStack {
                         Text("Aether")
                             .foregroundStyle(Theme.foregroundDim)

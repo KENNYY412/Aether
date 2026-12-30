@@ -151,17 +151,24 @@ struct ExternalPlaylistDetailView: View {
                         .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
                     }
 
-                    LazyVStack(spacing: 2) {
-                        ForEach(Array(filteredTracks.enumerated()), id: \.offset) { idx, track in
-                            TrackRowView(
-                                track: track,
-                                onTap: {
-                                    Task { await player.play(tracks: filteredTracks, startIndex: idx) }
-                                },
-                                onOpenArtist: { artist in
-                                    path.append(AppRoute.artist(artist.id, artist.name))
-                                }
-                            )
+                    if filteredTracks.isEmpty && !filterText.isEmpty {
+                        Text("Ничего не найдено")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.foregroundDim)
+                            .padding(.top, 24)
+                    } else {
+                        LazyVStack(spacing: 2) {
+                            ForEach(Array(filteredTracks.enumerated()), id: \.offset) { idx, track in
+                                TrackRowView(
+                                    track: track,
+                                    onTap: {
+                                        Task { await player.play(tracks: filteredTracks, startIndex: idx) }
+                                    },
+                                    onOpenArtist: { artist in
+                                        path.append(AppRoute.artist(artist.id, artist.name))
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -169,6 +176,7 @@ struct ExternalPlaylistDetailView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 28)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Theme.background.ignoresSafeArea())
         .navigationTitle(playlist.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -178,7 +186,9 @@ struct ExternalPlaylistDetailView: View {
             }
         }
         .task {
-            await load()
+            if tracks.isEmpty {
+                await load()
+            }
         }
     }
 

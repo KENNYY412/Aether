@@ -44,6 +44,8 @@ final class AppState: ObservableObject {
     @Published var selectedTab: MainTab = .home
     @Published var showFullPlayer: Bool = false
     @Published var showSettings: Bool = false
+    @Published var showOnboarding: Bool = false
+    var pendingShowOnboarding: Bool = false
     @Published var pendingRouteByTab: [MainTab: AppRoute] = [:]
     @Published var trackForPlaylistSheet: YMTrack?
     @Published var pendingExternalSearchQuery: String?
@@ -262,6 +264,8 @@ final class AppState: ObservableObject {
         stations = []
         showFullPlayer = false
         showSettings = false
+        showOnboarding = false
+        pendingShowOnboarding = false
         isAuthenticated = false
         selectedTab = .home
     }
