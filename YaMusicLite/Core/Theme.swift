@@ -42,11 +42,12 @@ enum Theme {
     }
 
     private static let prodTagRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"(?i)(\s*[\(\[]\s*prod(?:\.|\s)[^\)\]]*[\)\]]|\s+prod\.?\s+by\s+.+|\s+prod\.\s+.+)"#
+        pattern: #"(?i)(?<=\S)(\s*[\(\[][^\)\]]+[\)\]]|\s+(?:feat\.?|ft\.?|prod\.?(?:\s+by)?|при\s+уч\.?)\s+.+|\s+[-–—]\s+(?:remix|ремикс|slowed|sped\s+up|reverb|acoustic|live|demo|edit|radio\s+edit|extended|instrumental|минус|remaster(?:ed)?|version|версия|vip|cover|кавер).*)"#
     )
 
-    /// Returns a styled AttributedString where "(prod. ...)" / "[prod. ...]" / "prod. by ..." suffixes
-    /// are rendered in a subtler muted color compared to the main track title.
+    /// Returns a styled AttributedString where secondary metadata suffixes (parenthesized/bracketed tags like
+    /// "(prod. ...)", "(Remix)", "(feat. ...)", trailing "feat./prod.", or "- Remix / Slowed") are muted,
+    /// leaving only the original track title bright.
     static func styledTrackTitle(
         _ title: String,
         primary: Color = Theme.foreground,
