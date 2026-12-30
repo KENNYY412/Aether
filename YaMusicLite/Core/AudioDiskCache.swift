@@ -19,9 +19,23 @@ actor AudioDiskCache {
 
         let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fm.temporaryDirectory
-        let dlDir = appSupport.appendingPathComponent("Aether/Downloads", isDirectory: true)
+        var dlDir = appSupport.appendingPathComponent("Aether/Downloads", isDirectory: true)
         self.downloadsDirectory = dlDir
         try? fm.createDirectory(at: dlDir, withIntermediateDirectories: true)
+        var backupValues = URLResourceValues()
+        backupValues.isExcludedFromBackup = true
+        try? dlDir.setResourceValues(backupValues)
+    }
+
+    private static func isInvalidAudioHeader(_ headerData: Data) -> Bool {
+        let headerText = String(decoding: headerData, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return headerText.hasPrefix("#extm3u")
+            || headerText.hasPrefix("<!doc")
+            || headerText.hasPrefix("<html")
+            || headerText.hasPrefix("<?xml")
+            || headerText.hasPrefix("{\"error")
     }
 
     private func canonicalTrackKey(_ trackId: String) -> String {
@@ -118,14 +132,7 @@ actor AudioDiskCache {
             headerData = (try? handle.read(upToCount: 64)) ?? Data()
             try? handle.close()
         }
-        let headerText = String(decoding: headerData, as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        if headerText.hasPrefix("#extm3u")
-            || headerText.hasPrefix("<!doc")
-            || headerText.hasPrefix("<html")
-            || headerText.hasPrefix("<?xml")
-            || headerText.hasPrefix("{\"error") {
+        if Self.isInvalidAudioHeader(headerData) {
             try? fileManager.removeItem(at: tempURL)
             throw YMAPIError.network("Этот трек отдаётся потоком и не поддерживается для офлайн-загрузки")
         }
@@ -241,7 +248,8 @@ actor AudioDiskCache {
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
-              data.count > 4096 else {
+              data.count > 4096,
+              !Self.isInvalidAudioHeader(data.prefix(64)) else {
             throw YMAPIError.network("Не удалось загрузить трек без цензуры")
         }
 
@@ -283,6 +291,16 @@ actor AudioDiskCache {
             do {
                 let (tempURL, response) = try await URLSession.shared.download(for: request)
                 guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    try? FileManager.default.removeItem(at: tempURL)
+                    return
+                }
+                let fileSize = (try? tempURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                var headerData = Data()
+                if let handle = try? FileHandle(forReadingFrom: tempURL) {
+                    headerData = (try? handle.read(upToCount: 64)) ?? Data()
+                    try? handle.close()
+                }
+                guard fileSize > 4096, !AudioDiskCache.isInvalidAudioHeader(headerData) else {
                     try? FileManager.default.removeItem(at: tempURL)
                     return
                 }
@@ -339,6 +357,29 @@ actor AudioDiskCache {
             let size = UInt64(max(0, (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0))
             try? fileManager.removeItem(at: file)
             remaining = remaining > size ? remaining - size : 0
+        }
+    }
+
+    func removeCachedAudio(trackId: String, quality: YMAudioQuality) {
+        let baseId = trackId.split(separator: ":").first.map(String.init) ?? trackId
+        for prefix in [safeFilename("\(baseId)_\(quality.rawValue)"), safeFilename("\(trackId)_\(quality.rawValue)")] {
+            for ext in Self.knownExtensions {
+                let candidate = directory.appendingPathComponent("\(prefix).\(ext)")
+                if fileManager.fileExists(atPath: candidate.path) {
+                    try? fileManager.removeItem(at: candidate)
+                }
+            }
+        }
+    }
+
+    func removeCachedCensorAudio(trackId: String) {
+        let baseId = trackId.split(separator: ":").first.map(String.init) ?? trackId
+        let prefix = safeFilename("censor_\(baseId)")
+        for ext in Self.knownExtensions {
+            let candidate = directory.appendingPathComponent("\(prefix).\(ext)")
+            if fileManager.fileExists(atPath: candidate.path) {
+                try? fileManager.removeItem(at: candidate)
+            }
         }
     }
 

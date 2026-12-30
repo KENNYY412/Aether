@@ -72,6 +72,7 @@ struct LyricsSheetView: View {
             lyricsSource = .auto
             geniusSong = nil
             geniusError = nil
+            isLoadingGenius = false
         }
         .onChange(of: activeTab) { newTab in
             if newTab == .genius && geniusSong == nil && !isLoadingGenius {
@@ -332,13 +333,14 @@ struct LyricsSheetView: View {
                 source: source,
                 geniusToken: geniusTok
             )
-            guard activeTrack.id == target.id else { return }
+            guard !Task.isCancelled, activeTrack.id == target.id, lyricsSource == source else { return }
             lyrics = fetched
+            isLoadingLyrics = false
         } catch {
-            guard activeTrack.id == target.id else { return }
+            guard !Task.isCancelled, activeTrack.id == target.id, lyricsSource == source else { return }
             lyricsError = error.localizedDescription
+            isLoadingLyrics = false
         }
-        isLoadingLyrics = false
     }
 
     private func loadGenius(for target: YMTrack) async {
@@ -347,13 +349,14 @@ struct LyricsSheetView: View {
         geniusError = nil
         do {
             let fetched = try await GeniusAPIService.shared.fetchSongForTrack(target, token: token)
-            guard activeTrack.id == target.id else { return }
+            guard !Task.isCancelled, activeTrack.id == target.id else { return }
             geniusSong = fetched
+            isLoadingGenius = false
         } catch {
-            guard activeTrack.id == target.id else { return }
+            guard !Task.isCancelled, activeTrack.id == target.id else { return }
             geniusError = error.localizedDescription
+            isLoadingGenius = false
         }
-        isLoadingGenius = false
     }
 }
 

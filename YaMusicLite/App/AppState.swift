@@ -176,6 +176,7 @@ final class AppState: ObservableObject {
 
         do {
             let userProfile = try await api.accountStatus()
+            guard await api.currentToken() == token else { return }
             profile = userProfile
             PersistenceStore.saveProfile(userProfile)
             isAuthenticated = true
@@ -183,12 +184,14 @@ final class AppState: ObservableObject {
             authError = nil
             await loadInitialData()
         } catch YMAPIError.unauthorized {
+            guard await api.currentToken() == token else { return }
             KeychainStore.delete(.yandexOAuthToken)
             PersistenceStore.clearProfile()
             isAuthenticated = false
             isCheckingSession = false
             authError = "Сессия истекла. Войди снова."
         } catch {
+            guard await api.currentToken() == token else { return }
             // Keep token & offline cache if offline so user doesn't lose login on bad network.
             isAuthenticated = true
             isCheckingSession = false

@@ -170,9 +170,8 @@ struct FullPlayerView: View {
             }
         }
         .fullScreenCover(isPresented: $showCoverViewer) {
-            if let cover = player.currentTrack?.coverURLLarge ?? player.currentTrack?.coverURL {
-                FullScreenImageViewer(imageURLs: [cover], title: player.currentTrack?.title)
-            }
+            let cover = player.currentTrack?.coverURLLarge ?? player.currentTrack?.coverURL
+            FullScreenImageViewer(imageURLs: [cover].compactMap { $0 }, title: player.currentTrack?.title)
         }
         .overlay(alignment: .top) {
             ToastOverlayView(message: appState.toastMessage)
@@ -740,13 +739,27 @@ struct FullPlayerView: View {
                     showQueueSheet = true
                 }
 
-                dockItem(
-                    icon: "timer",
-                    title: sleepButtonLabel,
-                    highlighted: player.sleepTimerOption != .off
-                ) {
+                Button {
                     showSleepSheet = true
+                } label: {
+                    VStack(spacing: 5) {
+                        Image(systemName: "timer")
+                            .font(.system(size: 16, weight: .medium))
+                        if case .minutes = player.sleepTimerOption, let endDate = player.sleepTimerEndDate {
+                            Text(endDate, style: .timer)
+                                .font(.caption2.weight(.medium).monospacedDigit())
+                                .lineLimit(1)
+                        } else {
+                            Text(player.sleepTimerOption == .endOfTrack ? "До конца" : "Таймер")
+                                .font(.caption2.weight(.medium))
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(player.sleepTimerOption != .off ? settings.accentColor : Color.white.opacity(0.78))
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
             .padding(.vertical, 12)
             .padding(.horizontal, 8)
@@ -772,19 +785,6 @@ struct FullPlayerView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    private var sleepButtonLabel: String {
-        switch player.sleepTimerOption {
-        case .off:
-            return "Таймер"
-        case .endOfTrack:
-            return "До конца"
-        case .minutes:
-            let mins = player.sleepTimerRemainingSeconds / 60
-            let secs = player.sleepTimerRemainingSeconds % 60
-            return String(format: "%02d:%02d", mins, secs)
-        }
     }
 
     private func loadInlineLyricsIfNeeded(for track: YMTrack) async {

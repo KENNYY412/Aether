@@ -57,13 +57,16 @@ actor CensorBypassService {
             return
         }
 
+        var staleDiskMap: [String: String]?
         if let data = try? Data(contentsOf: cacheFileURL),
            let payload = try? JSONDecoder().decode(DiskPayload.self, from: data),
-           !payload.map.isEmpty,
-           Date().timeIntervalSince1970 - payload.savedAt < Self.cacheTTL {
-            trackMap = payload.map
-            loaded = true
-            return
+           !payload.map.isEmpty {
+            if Date().timeIntervalSince1970 - payload.savedAt < Self.cacheTTL {
+                trackMap = payload.map
+                loaded = true
+                return
+            }
+            staleDiskMap = payload.map
         }
 
         for urlString in Self.listURLs {
@@ -100,7 +103,10 @@ actor CensorBypassService {
             }
         }
 
-        // Do not lock loaded=true on network failure so future retries succeed once online.
+        // Offline fallback: use stale disk cache if network failed, but allow retry once back online.
+        if let staleDiskMap, trackMap.isEmpty {
+            trackMap = staleDiskMap
+        }
         lastFailedAttempt = Date()
     }
 

@@ -30,24 +30,39 @@ enum LRCParser {
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
 
-            if trimmed.hasPrefix("["), let closeIdx = trimmed.firstIndex(of: "]") {
-                let stampStart = trimmed.index(after: trimmed.startIndex)
-                let stamp = String(trimmed[stampStart..<closeIdx])
-                let afterClose = trimmed.index(after: closeIdx)
-                let text = String(trimmed[afterClose...]).trimmingCharacters(in: .whitespaces)
-
-                if let ms = parseStamp(stamp) {
-                    collected.append((ms, text))
-                    continue
+            // Extract ALL leading LRC timestamps (supports multi-stamp lines like "[00:12.00][01:05.00]Припев")
+            var cursor = trimmed[...]
+            var timestamps: [Int64] = []
+            while cursor.hasPrefix("["), let closeIdx = cursor.firstIndex(of: "]") {
+                let inside = String(cursor[cursor.index(after: cursor.startIndex)..<closeIdx])
+                if let ms = parseStamp(inside) {
+                    timestamps.append(ms)
+                    cursor = cursor[cursor.index(after: closeIdx)...]
+                    while cursor.first == " " || cursor.first == "\t" {
+                        cursor = cursor.dropFirst()
+                    }
+                } else {
+                    break
                 }
+            }
 
-                let tagKey = stamp.split(separator: ":").first.map { String($0).lowercased() } ?? ""
+            if !timestamps.isEmpty {
+                let lyricText = String(cursor).trimmingCharacters(in: .whitespaces)
+                for ms in timestamps {
+                    collected.append((ms, lyricText))
+                }
+                continue
+            }
+
+            // Skip standard LRC metadata tags like [ar:Artist], [ti:Title], [length:03:20]
+            // while preserving section headers like [Припев], [Куплет 1], [Verse]
+            if trimmed.hasPrefix("["), trimmed.hasSuffix("]"), trimmed.contains(":") {
+                let inside = String(trimmed.dropFirst().dropLast())
+                let tagKey = inside.split(separator: ":", maxSplits: 1).first
+                    .map { String($0).trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
                 if metadataTags.contains(tagKey) {
                     continue
                 }
-
-                collected.append((0, text))
-                continue
             }
 
             collected.append((0, trimmed))

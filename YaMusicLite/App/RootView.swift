@@ -97,7 +97,10 @@ private struct MainTabScaffold: View {
                 appState.resetTab(tab)
             }
         }
-        .animation(.easeInOut(duration: 0.22), value: appState.batchDownloadProgress)
+        .animation(.easeInOut(duration: 0.22), value: appState.batchDownloadProgress != nil)
+        .onChange(of: appState.selectedTab) { _ in
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
         .background(Theme.background.ignoresSafeArea())
     }
 }

@@ -70,7 +70,10 @@ actor YandexLyricsService {
                 trackId: track.id,
                 synced: false,
                 lines: lines,
-                writers: song.credits.filter { $0.role.lowercased().contains("writer") }.map { $0.name },
+                writers: song.credits.filter {
+                    let r = $0.role.lowercased()
+                    return r.contains("writer") || r.contains("автор")
+                }.map { $0.name },
                 sourceLabel: "Genius"
             )
             cache[cacheKey] = lyrics

@@ -185,9 +185,8 @@ struct AlbumDetailView: View {
             }
         }
         .fullScreenCover(isPresented: $showCoverViewer) {
-            if let cover = detail?.coverURL?.replacingOccurrences(of: "600x600", with: "1000x1000") {
-                FullScreenImageViewer(imageURLs: [cover], title: detail?.title)
-            }
+            let cover = detail?.coverURL?.replacingOccurrences(of: "600x600", with: "1000x1000")
+            FullScreenImageViewer(imageURLs: [cover].compactMap { $0 }, title: detail?.title)
         }
         .task {
             await load()

@@ -243,7 +243,8 @@ struct TrackInfoSheetView: View {
                     .listRowBackground(Theme.surface)
                 }
 
-                if let stream = player.currentStreamInfo, stream.trackId == track.id {
+                if let stream = player.currentStreamInfo,
+                   stream.trackId == track.id || stream.trackId == track.baseId {
                     Section("Аудиопоток") {
                         infoRow("Качество", stream.qualityBadge)
                         infoRow("Кодек", stream.codec.uppercased())

@@ -68,6 +68,10 @@ actor ExternalAudioService {
 
     // MARK: - Stream Resolution
 
+    func invalidateCache(for trackId: String) {
+        streamCache.removeValue(forKey: trackId)
+    }
+
     func resolveStream(for track: YMTrack) async throws -> YMStreamInfo {
         if let cached = streamCache[track.id], cached.expiresAt > Date() {
             return cached.info
@@ -326,11 +330,30 @@ actor ExternalAudioService {
     }
 
     private func fetchSoundCloudTranscodings(numericId: String, clientId: String) async -> [SCTranscoding]? {
-        guard let url = URL(string: "https://api-v2.soundcloud.com/tracks/\(numericId)?client_id=\(clientId)") else { return nil }
+        var cid = clientId
+        var data = Data()
+        var resp = URLResponse()
+
+        guard let url = URL(string: "https://api-v2.soundcloud.com/tracks/\(numericId)?client_id=\(cid)") else { return nil }
         var req = URLRequest(url: url)
         req.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
-        guard let (data, resp) = try? await session.data(for: req),
-              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+        guard let pair = try? await session.data(for: req) else { return nil }
+        data = pair.0
+        resp = pair.1
+
+        if let http = resp as? HTTPURLResponse, (http.statusCode == 401 || http.statusCode == 403),
+           let fresh = await soundCloudClientId(forceRefresh: true),
+           let retryURL = URL(string: "https://api-v2.soundcloud.com/tracks/\(numericId)?client_id=\(fresh)") {
+            cid = fresh
+            var retryReq = URLRequest(url: retryURL)
+            retryReq.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+            if let retryPair = try? await session.data(for: retryReq) {
+                data = retryPair.0
+                resp = retryPair.1
+            }
+        }
+
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let item = try? JSONDecoder().decode(JSONValue.self, from: data) else {
             return nil
         }

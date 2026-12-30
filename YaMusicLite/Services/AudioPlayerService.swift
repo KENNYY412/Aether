@@ -38,7 +38,7 @@ final class AudioPlayerService: ObservableObject {
 
     // Sleep timer state
     @Published private(set) var sleepTimerOption: SleepTimerOption = .off
-    @Published private(set) var sleepTimerRemainingSeconds: Int = 0
+    @Published private(set) var sleepTimerEndDate: Date?
 
     // High-frequency playback progress (intentionally NOT @Published on AudioPlayerService)
     let progress = PlaybackProgress()
@@ -280,7 +280,7 @@ final class AudioPlayerService: ObservableObject {
                    self.sleepTimerOption != .endOfTrack {
                     let dur = self.progress.duration
                     let remaining = dur - secs
-                    let hasNext = (self.currentIndex + 1 < self.queue.count) || self.isWave || self.repeatMode == .all
+                    let hasNext = (self.currentIndex + 1 < self.queue.count) || self.repeatMode == .all
                     if dur > (xf * 2 + 4), remaining > 0.3, remaining <= xf, hasNext {
                         self.isCrossfading = true
                         Task { [weak self] in
@@ -396,18 +396,34 @@ final class AudioPlayerService: ObservableObject {
                     self.updateNowPlayingInfo()
                 case .failed:
                     if isCensorReplaced {
-                        // Gracefully fall back to original Yandex stream if censor replacement failed decoding
+                        // Delete broken censor cache file and gracefully fall back to original Yandex stream
                         self.errorMessage = "Версия без цензуры не открылась, включаю оригинал"
                         Task { [weak self] in
+                            await AudioDiskCache.shared.removeCachedCensorAudio(trackId: track.id)
                             await self?.loadCurrentTrack(
                                 autoplay: autoplay,
                                 startAt: self?.progress.currentTime ?? 0,
                                 forceOriginalStream: true
                             )
                         }
+                    } else if self.currentStreamInfo?.source == "cache" {
+                        // Corrupted cached audio file -> purge from disk and retry live stream once
+                        let quality = self.settings.audioQuality
+                        Task { [weak self] in
+                            await AudioDiskCache.shared.removeCachedAudio(trackId: track.id, quality: quality)
+                            await self?.streamService.invalidateCache(for: track.id)
+                            await self?.loadCurrentTrack(
+                                autoplay: autoplay,
+                                startAt: self?.progress.currentTime ?? 0
+                            )
+                        }
                     } else {
                         Task { [weak self] in
-                            await self?.streamService.invalidateCache(for: track.id)
+                            if track.isExternal {
+                                await ExternalAudioService.shared.invalidateCache(for: track.id)
+                            } else {
+                                await self?.streamService.invalidateCache(for: track.id)
+                            }
                         }
                         self.isPlaying = false
                         self.isLoadingTrack = false
@@ -987,22 +1003,16 @@ final class AudioPlayerService: ObservableObject {
 
         switch option {
         case .off, .endOfTrack:
-            sleepTimerRemainingSeconds = 0
+            sleepTimerEndDate = nil
         case .minutes(let mins):
-            sleepTimerRemainingSeconds = max(1, mins) * 60
+            let seconds = TimeInterval(max(1, mins) * 60)
+            sleepTimerEndDate = Date().addingTimeInterval(seconds)
             sleepTimerTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    guard let self, !Task.isCancelled else { return }
-                    if self.sleepTimerRemainingSeconds > 1 {
-                        self.sleepTimerRemainingSeconds -= 1
-                    } else {
-                        self.sleepTimerRemainingSeconds = 0
-                        self.sleepTimerOption = .off
-                        self.pause()
-                        return
-                    }
-                }
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                guard let self, !Task.isCancelled else { return }
+                self.sleepTimerEndDate = nil
+                self.sleepTimerOption = .off
+                self.pause()
             }
         }
     }

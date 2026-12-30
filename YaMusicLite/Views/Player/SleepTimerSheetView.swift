@@ -13,9 +13,19 @@ struct SleepTimerSheetView: View {
                         HStack {
                             Image(systemName: "moon.zzz.fill")
                                 .foregroundStyle(settings.accentColor)
-                            Text(statusText)
+                            if case .minutes = player.sleepTimerOption, let endDate = player.sleepTimerEndDate {
+                                HStack(spacing: 4) {
+                                    Text("Осталось")
+                                    Text(endDate, style: .timer)
+                                        .monospacedDigit()
+                                }
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Theme.foreground)
+                            } else {
+                                Text(player.sleepTimerOption == .endOfTrack ? "Пауза в конце трека" : "Выключен")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Theme.foreground)
+                            }
                             Spacer()
                             Button("Сбросить") {
                                 player.cancelSleepTimer()
@@ -48,19 +58,6 @@ struct SleepTimerSheetView: View {
         .presentationDetents([.medium])
         .preferredColorScheme(.dark)
         .tint(settings.accentColor)
-    }
-
-    private var statusText: String {
-        switch player.sleepTimerOption {
-        case .off:
-            return "Выключен"
-        case .endOfTrack:
-            return "Пауза в конце трека"
-        case .minutes:
-            let mins = player.sleepTimerRemainingSeconds / 60
-            let secs = player.sleepTimerRemainingSeconds % 60
-            return String(format: "Осталось %02d:%02d", mins, secs)
-        }
     }
 
     private func timerRow(_ title: String, option: SleepTimerOption) -> some View {

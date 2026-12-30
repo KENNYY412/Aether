@@ -27,6 +27,7 @@ struct PlaylistDetailView: View {
     @State private var renameInput = ""
     @State private var showDeleteConfirm = false
     @State private var showCoverViewer = false
+    @State private var isRemovingTrack = false
 
     init(playlist: YMPlaylist, path: Binding<NavigationPath>) {
         self.playlist = playlist
@@ -142,11 +143,14 @@ struct PlaylistDetailView: View {
                                     path.append(AppRoute.album(albumId, title))
                                 },
                                 onRemoveFromPlaylist: isOwned ? {
-                                    if let origIdx = tracks.firstIndex(where: { $0.id == track.id }) {
-                                        Task {
+                                    guard !isRemovingTrack else { return }
+                                    isRemovingTrack = true
+                                    Task {
+                                        defer { isRemovingTrack = false }
+                                        if let origIdx = tracks.firstIndex(where: { $0.id == track.id }) {
                                             let ok = await appState.removeTrackFromPlaylist(playlist, at: origIdx)
-                                            if ok && origIdx < tracks.count {
-                                                tracks.remove(at: origIdx)
+                                            if ok, let removeIdx = tracks.firstIndex(where: { $0.id == track.id }) {
+                                                tracks.remove(at: removeIdx)
                                             }
                                         }
                                     }
@@ -204,9 +208,8 @@ struct PlaylistDetailView: View {
             }
         }
         .fullScreenCover(isPresented: $showCoverViewer) {
-            if let cover = playlist.coverURL?.replacingOccurrences(of: "400x400", with: "1000x1000") {
-                FullScreenImageViewer(imageURLs: [cover], title: displayTitle)
-            }
+            let cover = playlist.coverURL?.replacingOccurrences(of: "400x400", with: "1000x1000")
+            FullScreenImageViewer(imageURLs: [cover].compactMap { $0 }, title: displayTitle)
         }
         .alert("Переименовать плейлист", isPresented: $showRenameAlert) {
             TextField("Новое название", text: $renameInput)
