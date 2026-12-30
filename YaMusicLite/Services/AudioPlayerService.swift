@@ -88,6 +88,7 @@ final class AudioPlayerService: ObservableObject {
     private var waveGeneration: UInt64 = 0
     private var externalFallbackAttemptedTrackId: String? = nil
     private var activeExternalTempFileURL: URL? = nil
+    private var outgoingExternalTempFileURL: URL? = nil
     private var waveHistoryOrder: [String] = []
     private var waveHistorySet: Set<String> = []
     private var waveNeedsRefreshOnResume = false
@@ -123,6 +124,9 @@ final class AudioPlayerService: ObservableObject {
     deinit {
         if let tmp = activeExternalTempFileURL {
             try? FileManager.default.removeItem(at: tmp)
+        }
+        if let outTmp = outgoingExternalTempFileURL {
+            try? FileManager.default.removeItem(at: outTmp)
         }
         itemStatusCancellable?.cancel()
         preloadTask?.cancel()
@@ -1213,7 +1217,7 @@ final class AudioPlayerService: ObservableObject {
         loadGeneration &+= 1
         let gen = loadGeneration
         isStartingWave = false
-        cleanupActiveExternalTempFile()
+        externalFallbackAttemptedTrackId = nil
         itemStatusCancellable?.cancel()
         itemStatusCancellable = nil
         isSeeking = false
@@ -1258,7 +1262,6 @@ final class AudioPlayerService: ObservableObject {
         // 0. External tracks (SoundCloud / YouTube) bypass Yandex auth/censor/AI filter
         if track.isExternal {
             isCensorAvailableForCurrent = false
-            externalFallbackAttemptedTrackId = nil
             do {
                 let extInfo = try await ExternalAudioService.shared.resolveStream(for: track)
                 guard gen == loadGeneration else { return }
@@ -1429,6 +1432,12 @@ final class AudioPlayerService: ObservableObject {
             avPlayer.replaceCurrentItem(with: nil)
         }
 
+        // Preserve any previous external temp file during crossfade, or delete it right after replacement
+        let previousTempURL = (activeExternalTempFileURL != finalInfo.url) ? activeExternalTempFileURL : nil
+        if previousTempURL != nil {
+            activeExternalTempFileURL = nil
+        }
+
         currentStreamInfo = finalInfo
         observeCurrentItemStatus(
             finalItem,
@@ -1442,14 +1451,20 @@ final class AudioPlayerService: ObservableObject {
         if autoplay {
             activateAudioSession()
             if fadeDuration > 0, let oldItem = oldItemForFade {
-                runCrossfade(outgoingItem: oldItem, duration: fadeDuration)
+                runCrossfade(outgoingItem: oldItem, duration: fadeDuration, outgoingTempURL: previousTempURL)
             } else {
+                if let previousTempURL {
+                    try? FileManager.default.removeItem(at: previousTempURL)
+                }
                 avPlayer.volume = 1.0
                 avPlayer.play()
                 avPlayer.rate = settings.playbackSpeed
             }
             isPlaying = true
         } else {
+            if let previousTempURL {
+                try? FileManager.default.removeItem(at: previousTempURL)
+            }
             avPlayer.volume = 1.0
             avPlayer.pause()
             isPlaying = false
@@ -1488,8 +1503,9 @@ final class AudioPlayerService: ObservableObject {
         }
     }
 
-    private func runCrossfade(outgoingItem: AVPlayerItem, duration: Double) {
+    private func runCrossfade(outgoingItem: AVPlayerItem, duration: Double, outgoingTempURL: URL? = nil) {
         cancelCrossfade()
+        outgoingExternalTempFileURL = outgoingTempURL
         isCrossfading = true
 
         let out = AVPlayer(playerItem: outgoingItem)
@@ -1517,6 +1533,10 @@ final class AudioPlayerService: ObservableObject {
             self.outgoingPlayer?.pause()
             self.outgoingPlayer?.replaceCurrentItem(with: nil)
             self.outgoingPlayer = nil
+            if let outTmp = self.outgoingExternalTempFileURL {
+                self.outgoingExternalTempFileURL = nil
+                try? FileManager.default.removeItem(at: outTmp)
+            }
             self.avPlayer.volume = 1.0
             self.isCrossfading = false
         }
@@ -1528,6 +1548,10 @@ final class AudioPlayerService: ObservableObject {
         outgoingPlayer?.pause()
         outgoingPlayer?.replaceCurrentItem(with: nil)
         outgoingPlayer = nil
+        if let outTmp = outgoingExternalTempFileURL {
+            outgoingExternalTempFileURL = nil
+            try? FileManager.default.removeItem(at: outTmp)
+        }
         avPlayer.volume = 1.0
         isCrossfading = false
     }

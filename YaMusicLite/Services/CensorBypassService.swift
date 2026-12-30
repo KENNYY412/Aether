@@ -213,9 +213,28 @@ actor CensorBypassService {
             // "RIFF" (WAV)
             return ("wav", "wav")
         }
+        if bytes.count >= 10,
+           bytes[0] == 0x49, bytes[1] == 0x44, bytes[2] == 0x33 {
+            // "ID3" tag -> inspect actual audio frame right after ID3v2 header (YouTube HLS segments wrap ADTS AAC in ID3 PRIV)
+            let id3Size = (Int(bytes[6] & 0x7F) << 21)
+                | (Int(bytes[7] & 0x7F) << 14)
+                | (Int(bytes[8] & 0x7F) << 7)
+                | Int(bytes[9] & 0x7F)
+            let frameOffset = 10 + id3Size
+            if data.count >= frameOffset + 2 {
+                let b0 = data[data.startIndex + frameOffset]
+                let b1 = data[data.startIndex + frameOffset + 1]
+                if b0 == 0xFF && (b1 & 0xE0) == 0xE0 {
+                    let layer = (b1 >> 1) & 0x03
+                    if layer == 0 {
+                        return ("aac", "aac")
+                    }
+                }
+            }
+            return ("mp3", "mp3")
+        }
         if bytes.count >= 3,
            bytes[0] == 0x49, bytes[1] == 0x44, bytes[2] == 0x33 {
-            // "ID3" tag -> MP3
             return ("mp3", "mp3")
         }
         if bytes.count >= 2,

@@ -649,48 +649,70 @@ actor ExternalAudioService {
     }
 
     private func downloadYouTubeAudio(videoId: String) async throws -> (data: Data, codec: String, ext: String) {
-        let androidUA = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
         let iosUA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_0 like Mac OS X)"
+        let vrUA = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
 
-        // 1. Try ANDROID client first (consistently returns direct adaptive audio/mp4 URLs)
-        if let direct = await fetchYouTubePlayerFormats(
-            videoId: videoId,
-            clientName: "ANDROID",
-            clientVersion: "20.10.38",
-            extraClientFields: ["androidSdkVersion": 34],
-            userAgent: androidUA
-        ) {
-            if let audioURL = direct.directAudioURL,
-               let bytes = try? await fetchBinary(url: audioURL, userAgent: androidUA) {
-                return (bytes, "aac", "m4a")
-            }
-            if let hlsURL = direct.hlsURL,
-               let assembled = try? await downloadHLSPlaylistAudio(playlistURL: hlsURL, userAgent: androidUA) {
-                return (assembled.data, assembled.codec ?? "aac", assembled.ext ?? "m4a")
+        // 1. IOS client first (YouTube blocks ANDROID adaptive URLs with 403, while IOS HLS produces pure ADTS .aac!)
+        var iosDirectAudioFallback: URL?
+        var iosMuxedFallback: URL?
+        for gl in ["RU", "US"] {
+            if let ios = await fetchYouTubePlayerFormats(
+                videoId: videoId,
+                clientName: "IOS",
+                clientVersion: "20.10.4",
+                gl: gl,
+                extraClientFields: [
+                    "deviceMake": "Apple",
+                    "deviceModel": "iPhone16,2",
+                    "osName": "iPhone",
+                    "osVersion": "18.3.0.22D63"
+                ],
+                userAgent: iosUA
+            ) {
+                if let hlsURL = ios.hlsURL,
+                   let assembled = try? await downloadHLSPlaylistAudio(playlistURL: hlsURL, userAgent: iosUA) {
+                    return (assembled.data, assembled.codec ?? "aac", assembled.ext ?? "aac")
+                }
+                if iosMuxedFallback == nil { iosMuxedFallback = ios.muxedMP4URL }
+                if iosDirectAudioFallback == nil { iosDirectAudioFallback = ios.directAudioURL }
             }
         }
 
-        // 2. Fallback to IOS client (direct adaptive audio/mp4 or HLS audio track)
-        if let direct = await fetchYouTubePlayerFormats(
+        // 2. IOS standard muxed MP4 (ftypmp42) -> guaranteed playable offline on iOS AVPlayer
+        if let muxedURL = iosMuxedFallback,
+           let bytes = try? await fetchBinary(url: muxedURL, userAgent: iosUA) {
+            return (bytes, "aac", "m4a")
+        }
+
+        // 3. ANDROID_VR client (no poToken required; often provides standard muxed MP4 or clean audio)
+        if let vr = await fetchYouTubePlayerFormats(
             videoId: videoId,
-            clientName: "IOS",
-            clientVersion: "20.10.4",
+            clientName: "ANDROID_VR",
+            clientVersion: "1.60.19",
+            gl: "US",
             extraClientFields: [
-                "deviceMake": "Apple",
-                "deviceModel": "iPhone16,2",
-                "osName": "iPhone",
-                "osVersion": "18.3.0.22D63"
+                "deviceMake": "Oculus",
+                "deviceModel": "Quest 3",
+                "osName": "Android",
+                "osVersion": "12L",
+                "androidSdkVersion": 32
             ],
-            userAgent: iosUA
+            userAgent: vrUA
         ) {
-            if let audioURL = direct.directAudioURL,
-               let bytes = try? await fetchBinary(url: audioURL, userAgent: iosUA) {
+            if let muxedURL = vr.muxedMP4URL,
+               let bytes = try? await fetchBinary(url: muxedURL, userAgent: vrUA) {
                 return (bytes, "aac", "m4a")
             }
-            if let hlsURL = direct.hlsURL {
-                let assembled = try await downloadHLSPlaylistAudio(playlistURL: hlsURL, userAgent: iosUA)
-                return (assembled.data, assembled.codec ?? "aac", assembled.ext ?? "m4a")
+            if let audioURL = vr.directAudioURL,
+               let bytes = try? await fetchBinary(url: audioURL, userAgent: vrUA) {
+                return (bytes, "aac", "m4a")
             }
+        }
+
+        // 4. Last resort: IOS adaptive audio/mp4
+        if let audioURL = iosDirectAudioFallback,
+           let bytes = try? await fetchBinary(url: audioURL, userAgent: iosUA) {
+            return (bytes, "aac", "m4a")
         }
 
         throw YMAPIError.network("Не удалось скачать аудиопоток YouTube (попробуй включить VPN)")
@@ -700,15 +722,16 @@ actor ExternalAudioService {
         videoId: String,
         clientName: String,
         clientVersion: String,
+        gl: String = "RU",
         extraClientFields: [String: Any],
         userAgent: String
-    ) async -> (directAudioURL: URL?, hlsURL: URL?)? {
+    ) async -> (directAudioURL: URL?, muxedMP4URL: URL?, hlsURL: URL?)? {
         guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else { return nil }
         var clientDict: [String: Any] = [
             "clientName": clientName,
             "clientVersion": clientVersion,
             "hl": "ru",
-            "gl": "RU"
+            "gl": gl
         ]
         for (k, v) in extraClientFields {
             clientDict[k] = v
@@ -757,8 +780,53 @@ actor ExternalAudioService {
         }
         let bestAudio = bestDefaultAudio ?? bestAnyAudio
 
+        // Standard progressive muxed MP4 (e.g. itag=18, ftypmp42) - natively supported by iOS AVPlayer
+        let muxedFormats = root["streamingData"]?["formats"]?.arrayValue ?? []
+        var muxedURL: URL?
+        for item in muxedFormats {
+            let mime = item["mimeType"]?.strictString ?? ""
+            guard mime.contains("mp4"),
+                  let rawURL = item["url"]?.strictString,
+                  !rawURL.contains(".m3u8"),
+                  let parsedURL = URL(string: rawURL) else {
+                continue
+            }
+            muxedURL = parsedURL
+            break
+        }
+
         let hlsURL = (root["streamingData"]?["hlsManifestUrl"]?.strictString).flatMap(URL.init(string:))
-        return (bestAudio?.url, hlsURL)
+        return (bestAudio?.url, muxedURL, hlsURL)
+    }
+
+    /// Extracts the highest-quality audio-only media playlist (.m3u8) from a YouTube master HLS manifest
+    /// so iOS AVPlayer streams pure ADTS AAC audio without downloading any video tracks.
+    private func extractBestAudioHLSURL(from masterURL: URL, userAgent: String) async -> URL? {
+        var req = URLRequest(url: masterURL)
+        req.timeoutInterval = 12
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let text = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard lines.contains(where: { $0.hasPrefix("#EXTM3U") }) else { return nil }
+
+        let audioRenditions = lines.filter { $0.hasPrefix("#EXT-X-MEDIA:") && $0.contains("TYPE=AUDIO") }
+        guard !audioRenditions.isEmpty else { return masterURL }
+
+        // YouTube lists lower bitrate (48kbps) first and higher bitrate (128kbps AAC-LC) last
+        let defaultRenditions = audioRenditions.filter { $0.contains("DEFAULT=YES") }
+        let nonDefaultRenditions = audioRenditions.filter { !$0.contains("DEFAULT=YES") }
+        let ordered = Array(defaultRenditions.reversed()) + Array(nonDefaultRenditions.reversed())
+        for line in ordered {
+            if let uri = Self.extractQuotedAttribute(named: "URI", from: line),
+               let childURL = URL(string: uri, relativeTo: masterURL)?.absoluteURL {
+                return childURL
+            }
+        }
+        return masterURL
     }
 
     private func fetchBinary(url: URL, userAgent: String) async throws -> Data {
@@ -803,15 +871,26 @@ actor ExternalAudioService {
             throw YMAPIError.network("Зашифрованный поток не поддерживается для офлайн-загрузки")
         }
 
-        // If this is a master playlist, prefer DEFAULT=YES AUDIO rendition first, then any AUDIO rendition
+        // If this is a master playlist, prefer highest-bitrate DEFAULT=YES AUDIO rendition (listed last by YouTube)
         let audioRenditions = lines.filter { $0.hasPrefix("#EXT-X-MEDIA:") && $0.contains("TYPE=AUDIO") }
         if !audioRenditions.isEmpty {
-            let orderedRenditions = audioRenditions.filter { $0.contains("DEFAULT=YES") } + audioRenditions
+            let defaultRenditions = audioRenditions.filter { $0.contains("DEFAULT=YES") }
+            let nonDefaultRenditions = audioRenditions.filter { !$0.contains("DEFAULT=YES") }
+            let orderedRenditions = Array(defaultRenditions.reversed()) + Array(nonDefaultRenditions.reversed())
+            var lastRenditionError: Error?
             for line in orderedRenditions {
                 if let uri = Self.extractQuotedAttribute(named: "URI", from: line),
                    let childURL = URL(string: uri, relativeTo: playlistURL)?.absoluteURL {
-                    return try await downloadHLSPlaylistAudio(playlistURL: childURL, userAgent: userAgent, depth: depth + 1)
+                    do {
+                        return try await downloadHLSPlaylistAudio(playlistURL: childURL, userAgent: userAgent, depth: depth + 1)
+                    } catch {
+                        lastRenditionError = error
+                        continue
+                    }
                 }
+            }
+            if let lastRenditionError {
+                throw lastRenditionError
             }
         }
 
@@ -892,11 +971,22 @@ actor ExternalAudioService {
             guard let chunk else {
                 throw YMAPIError.network("Не все аудиосегменты загрузились")
             }
-            combined.append(chunk)
+            if initURL == nil {
+                combined.append(Self.stripLeadingID3IfADTS(chunk))
+            } else {
+                combined.append(chunk)
+            }
         }
 
         guard combined.count > 4096 else {
             throw YMAPIError.network("Загруженный поток оказался пустым")
+        }
+
+        // Reject raw MPEG-TS container (0x47 sync byte every 188 bytes) so it never gets saved as broken .mp3
+        if initURL == nil, combined.count > 188,
+           combined[combined.startIndex] == 0x47,
+           combined[combined.startIndex + 188] == 0x47 {
+            throw YMAPIError.network("MPEG-TS поток не поддерживается для офлайн-загрузки")
         }
 
         // Detect resulting format from magic bytes or init map
@@ -905,6 +995,28 @@ actor ExternalAudioService {
             return (combined, "aac", "m4a")
         }
         return (combined, detected.codec, detected.ext)
+    }
+
+    /// Strips per-segment ID3v2 PRIV timestamp headers that YouTube HLS prepends before ADTS AAC frames,
+    /// leaving clean contiguous ADTS AAC bytes for seamless offline AVPlayer playback.
+    private nonisolated static func stripLeadingID3IfADTS(_ segment: Data) -> Data {
+        guard segment.count > 12 else { return segment }
+        let s = segment.startIndex
+        guard segment[s] == 0x49, segment[s + 1] == 0x44, segment[s + 2] == 0x33 else {
+            return segment
+        }
+        let id3Size = (Int(segment[s + 6] & 0x7F) << 21)
+            | (Int(segment[s + 7] & 0x7F) << 14)
+            | (Int(segment[s + 8] & 0x7F) << 7)
+            | Int(segment[s + 9] & 0x7F)
+        let offset = 10 + id3Size
+        guard segment.count > offset + 2 else { return segment }
+        let b0 = segment[s + offset]
+        let b1 = segment[s + offset + 1]
+        if b0 == 0xFF && (b1 & 0xE0) == 0xE0 && ((b1 >> 1) & 0x03) == 0 {
+            return segment.subdata(in: (s + offset)..<segment.endIndex)
+        }
+        return segment
     }
 
     private nonisolated static func extractQuotedAttribute(named name: String, from line: String) -> String? {
@@ -1844,55 +1956,83 @@ actor ExternalAudioService {
         videoId: String,
         preferDirectAudio: Bool = false
     ) async throws -> YMStreamInfo {
-        let androidUA = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
         let iosUA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_0 like Mac OS X)"
+        let vrUA = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
 
-        // 1. Prefer ANDROID direct adaptive audio/mp4 (avoids AVPlayer HLS failures & 403s)
-        if let android = await fetchYouTubePlayerFormats(
-            videoId: videoId,
-            clientName: "ANDROID",
-            clientVersion: "20.10.38",
-            extraClientFields: ["androidSdkVersion": 34],
-            userAgent: androidUA
-        ) {
-            if let audioURL = android.directAudioURL {
-                return YMStreamInfo(
-                    trackId: trackId,
-                    url: audioURL,
-                    codec: "aac",
-                    bitrate: 128,
-                    source: "YouTube",
-                    isCensorReplaced: false,
-                    httpHeaders: ["User-Agent": androidUA]
-                )
-            }
-            if !preferDirectAudio, let hlsURL = android.hlsURL {
-                return YMStreamInfo(
-                    trackId: trackId,
-                    url: hlsURL,
-                    codec: "aac",
-                    bitrate: 128,
-                    source: "YouTube",
-                    isCensorReplaced: false,
-                    httpHeaders: ["User-Agent": androidUA]
-                )
+        // 1. Prefer IOS client's native Apple HLS audio-only playlist (pure ADTS AAC, zero ftypdash errors, zero 403s!)
+        var iosMuxedFallback: URL?
+        var iosDirectAudioFallback: URL?
+        for gl in ["RU", "US"] {
+            if let ios = await fetchYouTubePlayerFormats(
+                videoId: videoId,
+                clientName: "IOS",
+                clientVersion: "20.10.4",
+                gl: gl,
+                extraClientFields: [
+                    "deviceMake": "Apple",
+                    "deviceModel": "iPhone16,2",
+                    "osName": "iPhone",
+                    "osVersion": "18.3.0.22D63"
+                ],
+                userAgent: iosUA
+            ) {
+                if !preferDirectAudio, let hlsURL = ios.hlsURL,
+                   let audioOnlyHLS = await extractBestAudioHLSURL(from: hlsURL, userAgent: iosUA) {
+                    return YMStreamInfo(
+                        trackId: trackId,
+                        url: audioOnlyHLS,
+                        codec: "aac",
+                        bitrate: 128,
+                        source: "YouTube",
+                        isCensorReplaced: false,
+                        httpHeaders: ["User-Agent": iosUA]
+                    )
+                }
+                if iosMuxedFallback == nil { iosMuxedFallback = ios.muxedMP4URL }
+                if iosDirectAudioFallback == nil { iosDirectAudioFallback = ios.directAudioURL }
             }
         }
 
-        // 2. Fallback to IOS client (direct adaptive audio/mp4 first, then HLS)
-        if let ios = await fetchYouTubePlayerFormats(
+        // 2. Standard muxed MP4 (ftypmp42) from IOS -> plays natively on iOS AVPlayer without DASH issues
+        if let muxedURL = iosMuxedFallback {
+            return YMStreamInfo(
+                trackId: trackId,
+                url: muxedURL,
+                codec: "aac",
+                bitrate: 128,
+                source: "YouTube",
+                isCensorReplaced: false,
+                httpHeaders: ["User-Agent": iosUA]
+            )
+        }
+
+        // 3. Fallback to ANDROID_VR (does not require poToken; frequently provides standard muxed MP4)
+        if let vr = await fetchYouTubePlayerFormats(
             videoId: videoId,
-            clientName: "IOS",
-            clientVersion: "20.10.4",
+            clientName: "ANDROID_VR",
+            clientVersion: "1.60.19",
+            gl: "US",
             extraClientFields: [
-                "deviceMake": "Apple",
-                "deviceModel": "iPhone16,2",
-                "osName": "iPhone",
-                "osVersion": "18.3.0.22D63"
+                "deviceMake": "Oculus",
+                "deviceModel": "Quest 3",
+                "osName": "Android",
+                "osVersion": "12L",
+                "androidSdkVersion": 32
             ],
-            userAgent: iosUA
+            userAgent: vrUA
         ) {
-            if let audioURL = ios.directAudioURL {
+            if let muxedURL = vr.muxedMP4URL {
+                return YMStreamInfo(
+                    trackId: trackId,
+                    url: muxedURL,
+                    codec: "aac",
+                    bitrate: 128,
+                    source: "YouTube",
+                    isCensorReplaced: false,
+                    httpHeaders: ["User-Agent": vrUA]
+                )
+            }
+            if let audioURL = vr.directAudioURL {
                 return YMStreamInfo(
                     trackId: trackId,
                     url: audioURL,
@@ -1900,41 +2040,22 @@ actor ExternalAudioService {
                     bitrate: 128,
                     source: "YouTube",
                     isCensorReplaced: false,
-                    httpHeaders: ["User-Agent": iosUA]
-                )
-            }
-            if !preferDirectAudio, let hlsURL = ios.hlsURL {
-                return YMStreamInfo(
-                    trackId: trackId,
-                    url: hlsURL,
-                    codec: "aac",
-                    bitrate: 128,
-                    source: "YouTube",
-                    isCensorReplaced: false,
-                    httpHeaders: ["User-Agent": iosUA]
+                    httpHeaders: ["User-Agent": vrUA]
                 )
             }
         }
 
-        // 3. Last resort: TVHTML5 embedded client (often works on age-restricted / regional tracks)
-        if let tv = await fetchYouTubePlayerFormats(
-            videoId: videoId,
-            clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            clientVersion: "2.0",
-            extraClientFields: [:],
-            userAgent: Self.desktopUA
-        ) {
-            if let audioURL = tv.directAudioURL {
-                return YMStreamInfo(
-                    trackId: trackId,
-                    url: audioURL,
-                    codec: "aac",
-                    bitrate: 128,
-                    source: "YouTube",
-                    isCensorReplaced: false,
-                    httpHeaders: ["User-Agent": Self.desktopUA]
-                )
-            }
+        // 4. Last resort: IOS adaptive audio/mp4
+        if let audioURL = iosDirectAudioFallback {
+            return YMStreamInfo(
+                trackId: trackId,
+                url: audioURL,
+                codec: "aac",
+                bitrate: 128,
+                source: "YouTube",
+                isCensorReplaced: false,
+                httpHeaders: ["User-Agent": iosUA]
+            )
         }
 
         if preferDirectAudio {

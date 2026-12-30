@@ -42,7 +42,7 @@ enum Theme {
     }
 
     private static let prodTagRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"(?i)(?<=\S)(\s*[\(\[][^\)\]]+[\)\]]|\s+(?:feat\.?|ft\.?|prod\.?(?:\s+by)?|при\s+уч\.?)\s+.+|\s+[-–—]\s+(?:remix|ремикс|slowed|sped\s+up|reverb|acoustic|live|demo|edit|radio\s+edit|extended|instrumental|минус|remaster(?:ed)?|version|версия|vip|cover|кавер).*)"#
+        pattern: #"(?i)(?<=\S)(\s*[\(\[][^\)\]]+[\)\]]|\s+(?:feat\.?|ft\.?|prod\.?(?:\s+by)?|при\s+уч\.?)\s+.+|\s+[-–—]\s+(?:remix|ремикс|slowed|sped\s+up|reverb|acoustic|live|demo|edit|radio\s+edit|extended|instrumental|минус|remaster(?:ed)?|version|версия|vip|cover|кавер)\b.*)"#
     )
 
     /// Returns a styled AttributedString where secondary metadata suffixes (parenthesized/bracketed tags like

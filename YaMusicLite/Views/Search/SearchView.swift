@@ -36,6 +36,7 @@ struct SearchView: View {
     @State private var searchTask: Task<Void, Never>?
     @State private var lastDispatchedSearchKey: String = ""
     @State private var searchHistory: [String] = UserDefaults.standard.stringArray(forKey: "aether_search_history_v1") ?? []
+    @FocusState private var isSearchFocused: Bool
 
     private var visibleExternalTracks: [YMTrack] {
         switch externalFilter {
@@ -80,6 +81,8 @@ struct SearchView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
                 .padding(.bottom, 10)
+                .contentShape(Rectangle())
+                .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
 
                 searchBar
                     .padding(.horizontal, 16)
@@ -179,8 +182,11 @@ struct SearchView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 24)
+                    .frame(maxWidth: .infinity, minHeight: 360, alignment: .top)
+                    .contentShape(Rectangle())
                     }
-                    .scrollDismissesKeyboard(.interactively)
+                    .scrollDismissesKeyboard(.immediately)
+                    .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
                     .onChange(of: appState.tabResetCounts[.search]) { _ in
                         if !path.isEmpty {
                             path = NavigationPath()
@@ -199,10 +205,13 @@ struct SearchView: View {
                         if !path.isEmpty {
                             path = NavigationPath()
                         }
+                        let modeWillChange = (mode != .external)
                         mode = .external
                         query = pending
                         appState.pendingExternalSearchQuery = nil
-                        scheduleDebouncedSearch(for: pending, immediate: true)
+                        if !modeWillChange {
+                            scheduleDebouncedSearch(for: pending, immediate: true)
+                        }
                     }
                 }
             }
@@ -239,10 +248,24 @@ struct SearchView: View {
             scheduleDebouncedSearch(for: newQuery)
         }
         .onChange(of: mode) { _ in
+            dismissKeyboard()
             if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 scheduleDebouncedSearch(for: query, immediate: true)
             }
         }
+        .onChange(of: filter) { _ in
+            dismissKeyboard()
+        }
+        .onChange(of: externalFilter) { _ in
+            dismissKeyboard()
+        }
+    }
+
+    private func dismissKeyboard() {
+        if isSearchFocused {
+            isSearchFocused = false
+        }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     private var searchBar: some View {
@@ -254,11 +277,13 @@ struct SearchView: View {
                 mode == .yandex ? "Треки, артисты, альбомы, плейлисты" : "Найти удалённый трек (SC / YT)",
                 text: $query
             )
+            .focused($isSearchFocused)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .submitLabel(.search)
             .foregroundStyle(Theme.foreground)
             .onSubmit {
+                dismissKeyboard()
                 scheduleDebouncedSearch(for: query, immediate: true)
             }
 
