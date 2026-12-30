@@ -599,8 +599,12 @@ struct ArtistDetailView: View {
         if isExternalArtist {
             let query = resolvedArtistName
             if !query.isEmpty && query != "Исполнитель" {
-                let res = await ExternalAudioService.shared.search(query: query)
-                externalTracks = res.all
+                let fetched = await ExternalAudioService.shared.searchArtistTracks(artistName: query)
+                // Also include any liked external tracks by this exact artist so saved songs always appear
+                let likedByArtist = appState.likedExternalTracks.filter {
+                    ExternalAudioService.matchesExternalArtist(track: $0, targetArtist: query)
+                }
+                externalTracks = ExternalAudioService.dedupeArtistTracks(likedByArtist + fetched)
             } else {
                 externalTracks = []
             }

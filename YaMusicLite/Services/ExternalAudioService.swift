@@ -60,10 +60,32 @@ actor ExternalAudioService {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return SearchBundle(soundcloud: [], youtube: []) }
 
-        async let scTask = searchSoundCloud(query: trimmed)
+        async let scTask = searchSoundCloud(query: trimmed, limit: 25)
         async let ytTask = searchYouTube(query: trimmed)
         let (sc, yt) = await (scTask, ytTask)
         return SearchBundle(soundcloud: sc, youtube: yt)
+    }
+
+    /// Strict artist-scoped search across SoundCloud (profile + track search) and YouTube.
+    /// Filters out unrelated tracks that only contain the artist's name inside the song title
+    /// (e.g. "Can't Feel My Face" by The Weeknd when opening artist "FACE").
+    func searchArtistTracks(artistName: String) async -> [YMTrack] {
+        let trimmed = artistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        async let scProfileTask = fetchSoundCloudArtistProfileTracks(artistName: trimmed)
+        async let scSearchTask = searchSoundCloud(query: trimmed, limit: 35)
+        async let ytSearchTask = searchYouTube(query: trimmed)
+
+        let (scProfile, scSearch, ytSearch) = await (scProfileTask, scSearchTask, ytSearchTask)
+
+        let filteredSCProfile = scProfile.filter { Self.matchesExternalArtist(track: $0, targetArtist: trimmed) }
+        let filteredSCSearch = scSearch.filter { Self.matchesExternalArtist(track: $0, targetArtist: trimmed) }
+        let filteredYT = ytSearch.filter { Self.matchesExternalArtist(track: $0, targetArtist: trimmed) }
+
+        // Prefer SoundCloud profile tracks first, then matched SoundCloud uploads, then matched YouTube tracks.
+        let combined = filteredSCProfile + filteredSCSearch + filteredYT
+        return Self.dedupeArtistTracks(combined)
     }
 
     // MARK: - Stream Resolution
@@ -156,12 +178,12 @@ actor ExternalAudioService {
         return cachedSCClientId
     }
 
-    private func searchSoundCloud(query: String) async -> [YMTrack] {
+    private func searchSoundCloud(query: String, limit: Int = 25) async -> [YMTrack] {
         guard var cid = await soundCloudClientId() else { return [] }
         let encoded = YMURLHelper.encodeQueryComponent(query)
 
         func runSearch(clientId: String) async -> (Int, Data?) {
-            guard let url = URL(string: "https://api-v2.soundcloud.com/search/tracks?q=\(encoded)&client_id=\(clientId)&limit=25") else {
+            guard let url = URL(string: "https://api-v2.soundcloud.com/search/tracks?q=\(encoded)&client_id=\(clientId)&limit=\(limit)") else {
                 return (0, nil)
             }
             var req = URLRequest(url: url)
@@ -253,8 +275,134 @@ actor ExternalAudioService {
 
         return scored
             .sorted { $0.score > $1.score }
-            .prefix(15)
+            .prefix(max(15, limit))
             .map { $0.track }
+    }
+
+    /// Finds the best matching SoundCloud user profile for an artist name and fetches their uploaded tracks.
+    private func fetchSoundCloudArtistProfileTracks(artistName: String) async -> [YMTrack] {
+        guard var cid = await soundCloudClientId() else { return [] }
+        let encoded = YMURLHelper.encodeQueryComponent(artistName)
+
+        func runUserSearch(clientId: String) async -> (Int, Data?) {
+            guard let url = URL(string: "https://api-v2.soundcloud.com/search/users?q=\(encoded)&client_id=\(clientId)&limit=10") else {
+                return (0, nil)
+            }
+            var req = URLRequest(url: url)
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+            guard let (data, resp) = try? await session.data(for: req),
+                  let http = resp as? HTTPURLResponse else {
+                return (0, nil)
+            }
+            return (http.statusCode, data)
+        }
+
+        var (status, data) = await runUserSearch(clientId: cid)
+        if status == 401 || status == 403 {
+            if let fresh = await soundCloudClientId(forceRefresh: true) {
+                cid = fresh
+                (status, data) = await runUserSearch(clientId: cid)
+            }
+        }
+        guard (200..<300).contains(status), let data,
+              let root = try? JSONDecoder().decode(JSONValue.self, from: data),
+              let users = root["collection"]?.arrayValue else {
+            return []
+        }
+
+        // Pick the highest-reputation profile whose username or permalink matches the artist name
+        var bestUser: (id: String, score: Double)?
+        let normTarget = Self.normalizeArtistToken(artistName)
+        for user in users {
+            guard let uid = user["id"]?.stringValue, !uid.isEmpty else { continue }
+            let username = user["username"]?.strictString ?? ""
+            let permalink = user["permalink"]?.strictString ?? ""
+            let trackCount = user["track_count"]?.intValue ?? 0
+            guard trackCount > 0 else { continue }
+
+            let nameMatch = Self.matchesArtistName(candidate: username, target: artistName)
+                || Self.normalizeArtistToken(permalink) == normTarget
+            guard nameMatch else { continue }
+
+            let followers = Double(max(0, user["followers_count"]?.intValue ?? 0))
+            let verified = user["verified"]?.boolValue ?? false
+            var score = log10(followers + 1.0) * 10.0 + log10(Double(trackCount) + 1.0) * 5.0
+            if verified { score += 25.0 }
+            if Self.normalizeArtistToken(username) == normTarget { score += 15.0 }
+
+            if bestUser == nil || score > (bestUser?.score ?? -1) {
+                bestUser = (uid, score)
+            }
+        }
+
+        guard let userId = bestUser?.id,
+              let tracksURL = URL(string: "https://api-v2.soundcloud.com/users/\(userId)/tracks?client_id=\(cid)&limit=40") else {
+            return []
+        }
+
+        var tReq = URLRequest(url: tracksURL)
+        tReq.setValue("application/json", forHTTPHeaderField: "Accept")
+        tReq.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+        guard let (tData, tResp) = try? await session.data(for: tReq),
+              let tHttp = tResp as? HTTPURLResponse, (200..<300).contains(tHttp.statusCode),
+              let tRoot = try? JSONDecoder().decode(JSONValue.self, from: tData),
+              let collection = tRoot["collection"]?.arrayValue else {
+            return []
+        }
+
+        var results: [(plays: Double, track: YMTrack)] = []
+        for item in collection {
+            guard let rawId = item["id"]?.stringValue, !rawId.isEmpty,
+                  let title = item["title"]?.strictString, !title.isEmpty else {
+                continue
+            }
+            let rawTranscodings = item["media"]?["transcodings"]?.arrayValue ?? []
+            let transcodings: [SCTranscoding] = rawTranscodings.compactMap { node in
+                guard let tURL = node["url"]?.strictString, !tURL.isEmpty else { return nil }
+                return SCTranscoding(
+                    url: tURL,
+                    protocolName: node["format"]?["protocol"]?.strictString ?? "",
+                    mimeType: node["format"]?["mime_type"]?.strictString ?? ""
+                )
+            }
+            guard !transcodings.isEmpty else { continue }
+
+            let durationMs = item["duration"]?.intValue ?? 0
+            let fullDurationMs = item["full_duration"]?.intValue ?? durationMs
+            if fullDurationMs > 60_000 && durationMs > 0 && durationMs <= 32_000 {
+                continue
+            }
+            let effectiveDur = durationMs > 0 ? durationMs : fullDurationMs
+            if effectiveDur < 35_000 || effectiveDur > 12 * 60 * 1000 {
+                continue
+            }
+
+            let trackId = "sc:\(rawId)"
+            scTranscodingsByTrackId[trackId] = transcodings
+
+            let rawArtist = item["user"]?["username"]?.strictString ?? artistName
+            let cleaned = Self.normalizeExternalMetadata(rawTitle: title, rawArtist: rawArtist)
+            let rawArt = item["artwork_url"]?.strictString ?? item["user"]?["avatar_url"]?.strictString
+            let artSmall = rawArt?.replacingOccurrences(of: "-large", with: "-t300x300")
+            let artLarge = rawArt?.replacingOccurrences(of: "-large", with: "-t500x500")
+            let plays = Double(max(0, item["playback_count"]?.intValue ?? 0))
+
+            let track = YMTrack(
+                id: trackId,
+                title: cleaned.title,
+                artists: [YMArtist(id: "ext_sc:\(cleaned.artist.lowercased())", name: cleaned.artist, coverURL: nil)],
+                albumId: nil,
+                albumTitle: "SoundCloud",
+                coverURL: artSmall,
+                coverURLLarge: artLarge ?? artSmall,
+                durationMs: effectiveDur,
+                available: true
+            )
+            results.append((plays, track))
+        }
+
+        return results.sorted { $0.plays > $1.plays }.map { $0.track }
     }
 
     private func resolveSoundCloudStream(trackId: String, numericId: String, preferProgressive: Bool = false) async throws -> YMStreamInfo {
@@ -739,6 +887,106 @@ actor ExternalAudioService {
         }
 
         return (title: workingTitle, artist: fallbackArtist.isEmpty ? "Неизвестный исполнитель" : fallbackArtist)
+    }
+
+    // MARK: - Strict Artist Matching & Deduplication
+
+    nonisolated static func matchesExternalArtist(track: YMTrack, targetArtist: String) -> Bool {
+        if track.artists.contains(where: { matchesArtistName(candidate: $0.name, target: targetArtist) }) {
+            return true
+        }
+        return matchesArtistName(candidate: track.artistNames, target: targetArtist)
+    }
+
+    nonisolated static func normalizeArtistToken(_ raw: String) -> String {
+        var s = raw.lowercased()
+        let stripSuffixes = [" - topic", " topic", " official", " vevo", " music"]
+        for suffix in stripSuffixes where s.hasSuffix(suffix) {
+            s = String(s.dropLast(suffix.count))
+        }
+        let cleaned = s.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        return cleaned.components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    nonisolated static func matchesArtistName(candidate: String, target: String) -> Bool {
+        let normTarget = normalizeArtistToken(target)
+        guard !normTarget.isEmpty else { return false }
+
+        let normCandidate = normalizeArtistToken(candidate)
+        if normCandidate == normTarget { return true }
+
+        // Split collaborations / features case-insensitively (e.g. "FACE, Yanix", "FACE FEAT. MARKUL", "FACE X Yanix")
+        let collabSeps = [",", "&", "×", " / ", " + ", " feat. ", " feat ", " ft. ", " ft ", " x ", " х ", " при уч. ", " with "]
+        var parts: [String] = [candidate.lowercased()]
+        for sep in collabSeps {
+            parts = parts.flatMap { segment -> [String] in
+                segment.components(separatedBy: sep)
+            }
+        }
+
+        for part in parts {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normPart = normalizeArtistToken(trimmed)
+            if normPart == normTarget {
+                return true
+            }
+            // Allow "FACE (Иван Дрёмин)" or "FACE [Official]"
+            let lowerTrimmed = trimmed.lowercased()
+            if lowerTrimmed.hasPrefix("\(normTarget) (") || lowerTrimmed.hasPrefix("\(normTarget) [") {
+                return true
+            }
+            // For longer distinctive artist names (>= 5 chars), allow whole-word match inside the artist credit
+            if normTarget.count >= 5 {
+                let words = normPart.components(separatedBy: " ")
+                let targetWords = normTarget.components(separatedBy: " ")
+                if targetWords.count == 1, words.contains(normTarget) {
+                    return true
+                }
+                if targetWords.count > 1 && normPart.contains(normTarget) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    nonisolated static func canonicalTrackTitleKey(_ title: String) -> String {
+        var working = title.lowercased()
+        // Strip "(prod. by ...)" or "[prod ...]" for deduping duplicate uploads of the same song
+        if let regex = try? NSRegularExpression(pattern: #"\s*[\(\[]\s*prod\.?[^\)\]]*[\)\]]"#) {
+            let range = NSRange(working.startIndex..., in: working)
+            working = regex.stringByReplacingMatches(in: working, range: range, withTemplate: "")
+        }
+        let parts = working.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        return parts.joined(separator: " ")
+    }
+
+    nonisolated static func dedupeArtistTracks(_ tracks: [YMTrack]) -> [YMTrack] {
+        var result: [YMTrack] = []
+        var seenIds: Set<String> = []
+        var titleToIndex: [String: Int] = [:]
+
+        for track in tracks {
+            guard seenIds.insert(track.id).inserted else { continue }
+            let key = canonicalTrackTitleKey(track.title)
+            if !key.isEmpty, let existingIdx = titleToIndex[key] {
+                // Upgrade existing entry if the new one has artwork and the old one doesn't
+                let existing = result[existingIdx]
+                let existingHasArt = !(existing.coverURL ?? "").isEmpty
+                let newHasArt = !(track.coverURL ?? "").isEmpty
+                if !existingHasArt && newHasArt {
+                    result[existingIdx] = track
+                }
+                continue
+            }
+            if !key.isEmpty {
+                titleToIndex[key] = result.count
+            }
+            result.append(track)
+        }
+        return result
     }
 
     // MARK: - Ranking Helpers
