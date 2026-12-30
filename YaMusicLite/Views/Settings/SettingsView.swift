@@ -271,13 +271,33 @@ struct SettingsView: View {
                                 .foregroundStyle(settings.hasGeniusToken ? Theme.success : Theme.foregroundFaint)
                         }
 
-                        SecureField("Вставь токен Genius...", text: $geniusTokenInput)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .font(.callout.monospaced())
-                            .padding(10)
-                            .background(Theme.surface2)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        HStack(spacing: 8) {
+                            SecureField("Вставь токен Genius...", text: $geniusTokenInput)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(.callout.monospaced())
+
+                            Button {
+                                if let pasted = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !pasted.isEmpty {
+                                    geniusTokenInput = pasted
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                } else {
+                                    appState.showToast("Буфер обмена пуст")
+                                }
+                            } label: {
+                                Image(systemName: "doc.on.clipboard")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(settings.accentColor)
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Вставить из буфера")
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Theme.surface2)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                         if let geniusPortalURL = URL(string: "https://genius.com/api-clients") {
                             Link(destination: geniusPortalURL) {

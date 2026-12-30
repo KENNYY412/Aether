@@ -1,5 +1,13 @@
 import SwiftUI
 
+private enum LikedSortMode: String, CaseIterable, Identifiable {
+    case newest = "Сначала новые"
+    case oldest = "Сначала старые"
+    case externalOnly = "Только SC / YT"
+
+    var id: String { rawValue }
+}
+
 struct LibraryView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: AudioPlayerService
@@ -8,16 +16,44 @@ struct LibraryView: View {
     @State private var path = NavigationPath()
     @State private var filterText = ""
     @State private var offlineOnly = false
+    @State private var sortMode: LikedSortMode = .newest
+    @State private var cachedFilteredTracks: [YMTrack] = []
+    @State private var filterTask: Task<Void, Never>?
     @State private var showDownloadAllConfirm = false
 
-    private var filteredTracks: [YMTrack] {
-        let base = offlineOnly
-            ? appState.likedTracks.filter { appState.isDownloaded($0) }
-            : appState.likedTracks
+    private var hasActiveFilter: Bool {
+        offlineOnly || sortMode != .newest || !filterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func recomputeFilteredTracks() {
+        var base = appState.likedTracks
+        if sortMode == .oldest {
+            base = Array(base.reversed())
+        } else if sortMode == .externalOnly {
+            base = base.filter { $0.isExternal }
+        }
+        if offlineOnly {
+            base = base.filter { appState.isDownloaded($0) }
+        }
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return base }
-        return base.filter {
-            $0.title.lowercased().contains(q) || $0.artistNames.lowercased().contains(q)
+        if !q.isEmpty {
+            base = base.filter {
+                $0.title.lowercased().contains(q) || $0.artistNames.lowercased().contains(q)
+            }
+        }
+        cachedFilteredTracks = base
+    }
+
+    private func scheduleFilterRecompute(debounced: Bool) {
+        filterTask?.cancel()
+        if !debounced {
+            recomputeFilteredTracks()
+            return
+        }
+        filterTask = Task {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled else { return }
+            recomputeFilteredTracks()
         }
     }
 
@@ -114,7 +150,7 @@ struct LibraryView: View {
                         // Primary Playback Actions for Favorites
                         HStack(spacing: 10) {
                             Button {
-                                Task { await player.play(tracks: filteredTracks, startIndex: 0) }
+                                Task { await player.play(tracks: cachedFilteredTracks, startIndex: 0) }
                             } label: {
                                 Label("Слушать", systemImage: "play.fill")
                                     .font(.subheadline.weight(.bold))
@@ -125,10 +161,13 @@ struct LibraryView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
                             }
                             .buttonStyle(.plain)
-                            .disabled(filteredTracks.isEmpty)
+                            .disabled(cachedFilteredTracks.isEmpty)
 
                             Button {
-                                Task { await player.playShuffled(tracks: filteredTracks) }
+                                if let bf = appState.likedBackfillProgress {
+                                    appState.showToast("Перемешаны первые \(bf.loaded) треков, остальные ещё подгружаются")
+                                }
+                                Task { await player.playShuffled(tracks: cachedFilteredTracks) }
                             } label: {
                                 Label("Перемешать", systemImage: "shuffle")
                                     .font(.subheadline.weight(.semibold))
@@ -139,7 +178,7 @@ struct LibraryView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
                             }
                             .buttonStyle(.plain)
-                            .disabled(filteredTracks.isEmpty)
+                            .disabled(cachedFilteredTracks.isEmpty)
 
                             Button {
                                 if appState.batchDownloadProgress != nil {
@@ -156,11 +195,11 @@ struct LibraryView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
                             }
                             .buttonStyle(.plain)
-                            .disabled(appState.likedTracks.isEmpty && appState.batchDownloadProgress == nil)
-                            .accessibilityLabel(appState.batchDownloadProgress != nil ? "Остановить загрузку" : "Скачать всё из Мне нравится")
+                            .disabled(cachedFilteredTracks.isEmpty && appState.batchDownloadProgress == nil)
+                            .accessibilityLabel(appState.batchDownloadProgress != nil ? "Остановить загрузку" : "Скачать треки")
                         }
 
-                        // Quick Filter inside Favorites + Offline toggle
+                        // Quick Filter inside Favorites + Sort + Offline toggle
                         HStack(spacing: 8) {
                             HStack(spacing: 8) {
                                 Image(systemName: "magnifyingglass")
@@ -186,6 +225,33 @@ struct LibraryView: View {
                                     .stroke(Theme.line, lineWidth: 0.8)
                             )
                             .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+
+                            Menu {
+                                ForEach(LikedSortMode.allCases) { mode in
+                                    Button {
+                                        sortMode = mode
+                                    } label: {
+                                        HStack {
+                                            Text(mode.rawValue)
+                                            if sortMode == mode {
+                                                Image(systemName: "checkmark")
+                                            }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "arrow.up.arrow.down")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(sortMode != .newest ? settings.accentForegroundColor : Theme.foregroundDim)
+                                    .frame(width: 40, height: 40)
+                                    .background(sortMode != .newest ? settings.accentColor : Theme.surface)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous)
+                                            .stroke(sortMode != .newest ? Color.clear : Theme.line, lineWidth: 0.8)
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+                            }
+                            .accessibilityLabel("Сортировка")
 
                             Button {
                                 offlineOnly.toggle()
@@ -219,7 +285,7 @@ struct LibraryView: View {
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 48)
-                        } else if filteredTracks.isEmpty {
+                        } else if cachedFilteredTracks.isEmpty {
                             if offlineOnly && filterText.isEmpty {
                                 VStack(spacing: 12) {
                                     Image(systemName: "arrow.down.circle")
@@ -270,11 +336,11 @@ struct LibraryView: View {
                             }
                         } else {
                             LazyVStack(spacing: 2) {
-                                ForEach(Array(filteredTracks.enumerated()), id: \.element.id) { idx, track in
+                                ForEach(Array(cachedFilteredTracks.enumerated()), id: \.element.id) { idx, track in
                                     TrackRowView(
                                         track: track,
                                         onTap: {
-                                            Task { await player.play(tracks: filteredTracks, startIndex: idx) }
+                                            Task { await player.play(tracks: cachedFilteredTracks, startIndex: idx) }
                                         },
                                         onOpenArtist: { artist in
                                             path.append(AppRoute.artist(artist.id, artist.name))
@@ -291,7 +357,7 @@ struct LibraryView: View {
                     .padding(.top, 6)
                     .padding(.bottom, 28)
                 }
-                .scrollDismissesKeyboard(.interactively)
+                .scrollDismissesKeyboard(.immediately)
                 .background(Theme.background.ignoresSafeArea())
                 .toolbar(.hidden, for: .navigationBar)
                 .refreshable {
@@ -337,21 +403,50 @@ struct LibraryView: View {
                     ArtistTracksView(artistId: id, artistName: name, path: $path)
                 }
             }
-            .alert("Скачать «Мне нравится» на iPhone?", isPresented: $showDownloadAllConfirm) {
-                let pending = appState.likedTracks.filter { ($0.available || $0.isExternal) && !appState.isDownloaded($0) }.count
+            .onAppear {
+                recomputeFilteredTracks()
+            }
+            .onChange(of: filterText) { _ in
+                scheduleFilterRecompute(debounced: true)
+            }
+            .onChange(of: offlineOnly) { _ in
+                scheduleFilterRecompute(debounced: false)
+            }
+            .onChange(of: sortMode) { _ in
+                scheduleFilterRecompute(debounced: false)
+            }
+            .onChange(of: appState.likedTracks.count) { _ in
+                scheduleFilterRecompute(debounced: false)
+            }
+            .onChange(of: appState.likedTracks.first?.id) { _ in
+                scheduleFilterRecompute(debounced: false)
+            }
+            .onChange(of: appState.downloadedTrackIDs.count) { _ in
+                if offlineOnly {
+                    scheduleFilterRecompute(debounced: false)
+                }
+            }
+            .alert(
+                hasActiveFilter ? "Скачать найденные треки?" : "Скачать «Мне нравится» на iPhone?",
+                isPresented: $showDownloadAllConfirm
+            ) {
+                let targetTracks = cachedFilteredTracks
+                let pending = targetTracks.filter { ($0.available || $0.isExternal) && !appState.isDownloaded($0) }.count
                 if pending > 0 {
                     Button("Отмена", role: .cancel) {}
                     Button("Скачать") {
-                        appState.startBatchDownload(appState.likedTracks, label: "Мне нравится")
+                        let label = hasActiveFilter ? "Найденное" : "Мне нравится"
+                        appState.startBatchDownload(targetTracks, label: label)
                     }
                 } else {
                     Button("ОК", role: .cancel) {}
                 }
             } message: {
-                let pending = appState.likedTracks.filter { ($0.available || $0.isExternal) && !appState.isDownloaded($0) }.count
+                let targetTracks = cachedFilteredTracks
+                let pending = targetTracks.filter { ($0.available || $0.isExternal) && !appState.isDownloaded($0) }.count
                 Text(pending > 0
                      ? "Будет скачано \(pending) \(YMTimeFormat.plural(pending, one: "трек", few: "трека", many: "треков")). Можно остановить в любой момент."
-                     : "Все доступные треки из «Мне нравится» уже скачаны.")
+                     : "Все доступные треки из этого списка уже скачаны.")
             }
         }
     }
@@ -415,7 +510,7 @@ struct PlaylistsListView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 40)
                 } else if appState.playlists.isEmpty {
-                    Text("У вас пока нет плейлистов")
+                    Text("У тебя пока нет плейлистов")
                         .font(.subheadline)
                         .foregroundStyle(Theme.foregroundDim)
                         .frame(maxWidth: .infinity)
@@ -679,31 +774,18 @@ struct DownloadsView: View {
                 } else {
                     LazyVStack(spacing: 2) {
                         ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, track in
-                            HStack(spacing: 4) {
-                                TrackRowView(
-                                    track: track,
-                                    onTap: {
-                                        Task { await player.play(tracks: filtered, startIndex: idx) }
-                                    },
-                                    onOpenArtist: { artist in
-                                        path.append(AppRoute.artist(artist.id, artist.name))
-                                    },
-                                    onOpenAlbum: { albumId, title in
-                                        path.append(AppRoute.album(albumId, title))
-                                    }
-                                )
-
-                                Button(role: .destructive) {
-                                    Task { await appState.toggleDownload(track) }
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 16))
-                                        .foregroundStyle(Theme.foregroundFaint)
-                                        .frame(width: 28, height: 32)
+                            TrackRowView(
+                                track: track,
+                                onTap: {
+                                    Task { await player.play(tracks: filtered, startIndex: idx) }
+                                },
+                                onOpenArtist: { artist in
+                                    path.append(AppRoute.artist(artist.id, artist.name))
+                                },
+                                onOpenAlbum: { albumId, title in
+                                    path.append(AppRoute.album(albumId, title))
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Удалить загрузку")
-                            }
+                            )
                         }
                     }
                 }

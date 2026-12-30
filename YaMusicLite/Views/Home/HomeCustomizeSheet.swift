@@ -27,7 +27,7 @@ struct HomeCustomizeSheet: View {
                 } header: {
                     Text("Виджеты на Главной")
                 } footer: {
-                    Text("Включайте и отключайте блоки или нажмите «Править», чтобы изменить их порядок.")
+                    Text("Включай и отключай блоки или нажми «Править», чтобы изменить их порядок.")
                         .foregroundStyle(Theme.foregroundFaint)
                 }
 

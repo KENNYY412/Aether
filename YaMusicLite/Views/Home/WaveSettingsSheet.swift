@@ -2,6 +2,7 @@ import SwiftUI
 
 struct WaveSettingsSheet: View {
     @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var player: AudioPlayerService
     @EnvironmentObject private var settings: SettingsStore
     @Environment(\.dismiss) private var dismiss
 
@@ -36,6 +37,7 @@ struct WaveSettingsSheet: View {
                     optionGroup(title: "Характер потока", options: diversityOptions, selection: $selectedDiversity)
                     optionGroup(title: "Язык", options: languageOptions, selection: $selectedLanguage)
 
+                    let shouldStartWave = !player.isWave || !player.isPlaying
                     Button {
                         Task {
                             isSaving = true
@@ -47,6 +49,12 @@ struct WaveSettingsSheet: View {
                             isSaving = false
                             if ok {
                                 dismiss()
+                                if shouldStartWave {
+                                    await player.startWave(
+                                        station: YandexAPIClient.defaultStation,
+                                        name: "Моя волна"
+                                    )
+                                }
                             }
                         }
                     } label: {
@@ -54,7 +62,7 @@ struct WaveSettingsSheet: View {
                             if isSaving {
                                 ProgressView().tint(settings.accentForegroundColor)
                             } else {
-                                Text("Применить к Моей волне")
+                                Text(shouldStartWave ? "Применить и запустить" : "Применить к Моей волне")
                                     .font(.headline)
                             }
                         }

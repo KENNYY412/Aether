@@ -90,6 +90,21 @@ struct PlaylistDetailView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(filteredTracks.isEmpty)
+
+                        let allDownloaded = !filteredTracks.isEmpty && filteredTracks.allSatisfy { !$0.available && !$0.isExternal || appState.isDownloaded($0) }
+                        Button {
+                            appState.startBatchDownload(filteredTracks, label: displayTitle)
+                        } label: {
+                            Image(systemName: allDownloaded ? "checkmark.circle.fill" : "arrow.down.circle")
+                                .font(.system(size: 19, weight: .semibold))
+                                .foregroundStyle(allDownloaded ? Theme.success : settings.accentColor)
+                                .frame(width: 46, height: 44)
+                                .background(Theme.surface2)
+                                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(filteredTracks.isEmpty)
+                        .accessibilityLabel("Скачать плейлист на iPhone")
                     }
                 }
                 .padding(.top, 8)

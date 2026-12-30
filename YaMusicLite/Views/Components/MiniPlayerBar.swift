@@ -53,16 +53,18 @@ struct MiniPlayerBar: View {
                     Button {
                         player.togglePlayPause()
                     } label: {
-                        if player.isLoadingTrack {
-                            ProgressView()
-                                .tint(.white)
-                                .frame(width: 34, height: 34)
-                        } else {
-                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundStyle(Color.white)
-                                .frame(width: 34, height: 34)
+                        Group {
+                            if player.isLoadingTrack {
+                                ProgressView()
+                                    .tint(.white)
+                            } else {
+                                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 18, weight: .bold))
+                                    .foregroundStyle(Color.white)
+                            }
                         }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }

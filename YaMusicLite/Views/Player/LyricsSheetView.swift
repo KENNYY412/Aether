@@ -58,6 +58,16 @@ struct LyricsSheetView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть") { dismiss() }
                 }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        player.togglePlayPause()
+                    } label: {
+                        Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(settings.accentColor)
+                    }
+                    .accessibilityLabel(player.isPlaying ? "Пауза" : "Играть")
+                }
             }
         }
         .preferredColorScheme(.dark)
@@ -154,11 +164,27 @@ struct LyricsSheetView: View {
                 Text("Genius API не подключен")
                     .font(.headline)
                     .foregroundStyle(Theme.foreground)
-                Text("Добавьте Genius Client Access Token в разделе Настройки, чтобы смотреть участников записи, описание и разборы строк.")
+                Text("Добавь Genius Client Access Token в Настройках, чтобы смотреть участников записи, описание и разборы строк.")
                     .font(.subheadline)
                     .foregroundStyle(Theme.foregroundDim)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 28)
+
+                Button {
+                    appState.pendingShowSettings = true
+                    dismiss()
+                    appState.showFullPlayer = false
+                } label: {
+                    Label("Открыть Настройки", systemImage: "gearshape")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(settings.accentForegroundColor)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                        .background(settings.accentColor)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
             }
         } else if isLoadingGenius {
             VStack(spacing: 12) {
@@ -430,7 +456,7 @@ private struct SyncedLyricsScrollView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
                                 .onTapGesture {
-                                    if lyrics.synced && line.timeMs > 0 {
+                                    if lyrics.synced && line.timeMs >= 0 {
                                         resumeTask?.cancel()
                                         isAutoScrollPaused = false
                                         onSeek(line.timeSeconds)

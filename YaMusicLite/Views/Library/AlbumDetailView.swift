@@ -107,6 +107,21 @@ struct AlbumDetailView: View {
                             .buttonStyle(.plain)
                             .disabled(detail.tracks.isEmpty)
 
+                            let allDownloaded = !detail.tracks.isEmpty && detail.tracks.allSatisfy { !$0.available && !$0.isExternal || appState.isDownloaded($0) }
+                            Button {
+                                appState.startBatchDownload(detail.tracks, label: detail.title)
+                            } label: {
+                                Image(systemName: allDownloaded ? "checkmark.circle.fill" : "arrow.down.circle")
+                                    .font(.system(size: 19, weight: .semibold))
+                                    .foregroundStyle(allDownloaded ? Theme.success : settings.accentColor)
+                                    .frame(width: 46, height: 44)
+                                    .background(Theme.surface2)
+                                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(detail.tracks.isEmpty)
+                            .accessibilityLabel("Скачать альбом на iPhone")
+
                             let liked = appState.isAlbumLiked(detail.id)
                             Button {
                                 let brief = YMAlbumBrief(

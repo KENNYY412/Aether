@@ -8,6 +8,7 @@ struct HomeView: View {
     @State private var path = NavigationPath()
     @State private var showWaveSettings = false
     @State private var showCustomizeSheet = false
+    @State private var optimisticMood: String? = nil
 
     private var isMyWaveActive: Bool {
         player.isWave
@@ -76,6 +77,7 @@ struct HomeView: View {
             .sheet(isPresented: $showWaveSettings) {
                 WaveSettingsSheet(info: appState.stationInfo)
                     .environmentObject(appState)
+                    .environmentObject(player)
                     .environmentObject(settings)
             }
             .sheet(isPresented: $showCustomizeSheet) {
@@ -190,21 +192,26 @@ struct HomeView: View {
                 }
             )
 
-            // Quick mood pills (like Screenshot #5)
+            // Quick mood pills (like Screenshot #5) with instant optimistic selection
             let moods = appState.stationInfo?.moods ?? YMStationInfo.defaultMoodOptions
-            let currentMood = appState.stationInfo?.moodEnergy ?? "all"
+            let currentMood = optimisticMood ?? appState.stationInfo?.moodEnergy ?? "all"
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(moods) { mood in
                         let isSelected = mood.value == currentMood
                         Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            optimisticMood = mood.value
                             Task {
-                                await appState.updateWaveSettings(
+                                _ = await appState.updateWaveSettings(
                                     moodEnergy: mood.value,
                                     diversity: appState.stationInfo?.diversity,
                                     language: appState.stationInfo?.language
                                 )
+                                if optimisticMood == mood.value {
+                                    optimisticMood = nil
+                                }
                             }
                         } label: {
                             Text(mood.name)
@@ -214,7 +221,7 @@ struct HomeView: View {
                                 .padding(.vertical, 7)
                                 .background(isSelected ? Theme.elevated : Theme.surface)
                                 .overlay(
-                                    Capsule().stroke(isSelected ? Color.white.opacity(0.22) : Theme.line, lineWidth: 0.8)
+                                    Capsule().stroke(isSelected ? settings.accentColor.opacity(0.65) : Theme.line, lineWidth: isSelected ? 1.1 : 0.8)
                                 )
                                 .clipShape(Capsule())
                         }
@@ -451,7 +458,7 @@ struct HomeView: View {
             SectionHeaderView(title: "Недавние")
 
             if player.recentTracks.isEmpty {
-                Text("Здесь появятся треки, которые вы недавно слушали")
+                Text("Здесь появятся треки, которые ты недавно слушал")
                     .font(.subheadline)
                     .foregroundStyle(Theme.foregroundFaint)
                     .padding(.vertical, 16)

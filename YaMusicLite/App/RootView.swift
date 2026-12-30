@@ -30,7 +30,12 @@ struct RootView: View {
         }
         .animation(.easeInOut(duration: 0.22), value: appState.toastMessage)
         .tint(settings.accentColor)
-        .fullScreenCover(isPresented: $appState.showFullPlayer) {
+        .fullScreenCover(isPresented: $appState.showFullPlayer, onDismiss: {
+            if appState.pendingShowSettings {
+                appState.pendingShowSettings = false
+                appState.showSettings = true
+            }
+        }) {
             FullPlayerView()
                 .environmentObject(appState)
                 .environmentObject(appState.player)
