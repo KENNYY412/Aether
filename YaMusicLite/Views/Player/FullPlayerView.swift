@@ -27,6 +27,7 @@ struct FullPlayerView: View {
 
     @State private var inlineLyrics: YMLyrics?
     @State private var isScrolledToTop: Bool = true
+    @State private var lastScrolledBelowTopAt: Date = .distantPast
     @State private var dragStartedAtTop: Bool? = nil
     @State private var dismissDragOffset: CGFloat = 0
     @State private var hasTriggeredSwipeDismiss = false
@@ -61,15 +62,23 @@ struct FullPlayerView: View {
                     }
                     .coordinateSpace(name: "playerScroll")
                     .onPreferenceChange(PlayerScrollOffsetKey.self) { minY in
-                        isScrolledToTop = (minY >= -8)
+                        if minY < -4 {
+                            isScrolledToTop = false
+                            lastScrolledBelowTopAt = Date()
+                        } else if minY >= -2 {
+                            isScrolledToTop = true
+                        }
                     }
                     .simultaneousGesture(
-                        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                        DragGesture(minimumDistance: 6, coordinateSpace: .global)
                             .onChanged { value in
                                 let dx = value.translation.width
                                 let dy = value.translation.height
                                 if dragStartedAtTop == nil {
-                                    dragStartedAtTop = isScrolledToTop
+                                    // Require the scroll view to have settled at top for >= 0.35s so swiping back up
+                                    // from the below-the-fold tray hides the tray first instead of dismissing the player
+                                    let settledAtTop = isScrolledToTop && Date().timeIntervalSince(lastScrolledBelowTopAt) > 0.35
+                                    dragStartedAtTop = settledAtTop
                                 }
                                 guard dragStartedAtTop == true, dy > 0, dy > abs(dx) * 1.25 else {
                                     if dismissDragOffset != 0 {
