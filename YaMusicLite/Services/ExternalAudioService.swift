@@ -112,7 +112,351 @@ actor ExternalAudioService {
         return resolved
     }
 
-    /// Resolves a direct downloadable audio file URL (prefers progressive MP3 on SoundCloud & direct M4A on YouTube, never HLS .m3u8).
+    /// Downloads an external SoundCloud or YouTube track completely to raw audio bytes (MP3 or M4A),
+    /// supporting direct progressive streams as well as SoundCloud/YouTube HLS (.m3u8) segment assembly.
+    func downloadExternalAudio(for track: YMTrack) async throws -> (data: Data, codec: String, ext: String) {
+        if track.id.hasPrefix("sc:") {
+            let rawId = String(track.id.dropFirst(3))
+            return try await downloadSoundCloudAudio(trackId: track.id, numericId: rawId)
+        }
+        if track.id.hasPrefix("yt:") {
+            let videoId = String(track.id.dropFirst(3))
+            return try await downloadYouTubeAudio(videoId: videoId)
+        }
+        throw YMAPIError.invalidURL
+    }
+
+    private func downloadSoundCloudAudio(trackId: String, numericId: String) async throws -> (data: Data, codec: String, ext: String) {
+        guard var cid = await soundCloudClientId() else {
+            throw YMAPIError.network("SoundCloud недоступен")
+        }
+
+        var transcodings = scTranscodingsByTrackId[trackId] ?? []
+        if transcodings.isEmpty {
+            if let fetched = await fetchSoundCloudTranscodings(numericId: numericId, clientId: cid) {
+                transcodings = fetched
+                scTranscodingsByTrackId[trackId] = fetched
+            }
+        }
+        guard !transcodings.isEmpty else {
+            throw YMAPIError.emptyResult("Не найден аудиопоток SoundCloud для скачивания")
+        }
+
+        // Download priority:
+        // 1. Progressive MP3/M4A (single direct file)
+        // 2. HLS audio/mpeg (raw MP3 segments concatenate byte-for-byte into a 100% valid .mp3!)
+        // 3. HLS audio/mp4 (fMP4 init + .m4s segments concatenate into a playable .m4a!)
+        let ordered = transcodings.sorted { a, b in
+            func rank(_ t: SCTranscoding) -> Int {
+                if t.protocolName == "progressive" && t.mimeType.contains("mpeg") { return 100 }
+                if t.protocolName == "progressive" { return 95 }
+                if t.protocolName == "hls" && t.mimeType.contains("mpeg") { return 85 }
+                if t.protocolName == "hls" && t.mimeType.contains("mp4") { return 75 }
+                return 10
+            }
+            return rank(a) > rank(b)
+        }
+
+        var lastError: Error = YMAPIError.network("Не удалось скачать трек SoundCloud")
+        for candidate in ordered {
+            let sep = candidate.url.contains("?") ? "&" : "?"
+            guard let resolveURL = URL(string: "\(candidate.url)\(sep)client_id=\(cid)") else { continue }
+            var req = URLRequest(url: resolveURL)
+            req.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+
+            guard var (data, resp) = try? await session.data(for: req) else { continue }
+            if let http = resp as? HTTPURLResponse, (http.statusCode == 401 || http.statusCode == 403),
+               let fresh = await soundCloudClientId(forceRefresh: true),
+               let retryURL = URL(string: "\(candidate.url)\(sep)client_id=\(fresh)") {
+                cid = fresh
+                var retryReq = URLRequest(url: retryURL)
+                retryReq.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+                if let pair = try? await session.data(for: retryReq) {
+                    data = pair.0
+                    resp = pair.1
+                }
+            }
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let json = try? JSONDecoder().decode(JSONValue.self, from: data),
+                  let streamURLStr = json["url"]?.strictString,
+                  let streamURL = URL(string: streamURLStr) else {
+                continue
+            }
+
+            let isMP4 = candidate.mimeType.contains("mp4")
+            let codec = isMP4 ? "aac" : "mp3"
+            let ext = isMP4 ? "m4a" : "mp3"
+
+            do {
+                if candidate.protocolName == "progressive" && !streamURLStr.contains(".m3u8") {
+                    let bytes = try await fetchBinary(url: streamURL, userAgent: Self.desktopUA)
+                    return (bytes, codec, ext)
+                } else {
+                    let assembled = try await downloadHLSPlaylistAudio(playlistURL: streamURL, userAgent: Self.desktopUA)
+                    return (assembled.data, assembled.codec ?? codec, assembled.ext ?? ext)
+                }
+            } catch {
+                lastError = error
+                continue
+            }
+        }
+        throw lastError
+    }
+
+    private func downloadYouTubeAudio(videoId: String) async throws -> (data: Data, codec: String, ext: String) {
+        let androidUA = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
+        let iosUA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_0 like Mac OS X)"
+
+        // 1. Try ANDROID client first (consistently returns direct adaptive audio/mp4 URLs)
+        if let direct = await fetchYouTubePlayerFormats(
+            videoId: videoId,
+            clientName: "ANDROID",
+            clientVersion: "20.10.38",
+            extraClientFields: ["androidSdkVersion": 34],
+            userAgent: androidUA
+        ) {
+            if let audioURL = direct.directAudioURL,
+               let bytes = try? await fetchBinary(url: audioURL, userAgent: androidUA) {
+                return (bytes, "aac", "m4a")
+            }
+            if let hlsURL = direct.hlsURL,
+               let assembled = try? await downloadHLSPlaylistAudio(playlistURL: hlsURL, userAgent: androidUA) {
+                return (assembled.data, assembled.codec ?? "aac", assembled.ext ?? "m4a")
+            }
+        }
+
+        // 2. Fallback to IOS client (direct adaptive audio/mp4 or HLS audio track)
+        if let direct = await fetchYouTubePlayerFormats(
+            videoId: videoId,
+            clientName: "IOS",
+            clientVersion: "20.10.4",
+            extraClientFields: [
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.3.0.22D63"
+            ],
+            userAgent: iosUA
+        ) {
+            if let audioURL = direct.directAudioURL,
+               let bytes = try? await fetchBinary(url: audioURL, userAgent: iosUA) {
+                return (bytes, "aac", "m4a")
+            }
+            if let hlsURL = direct.hlsURL {
+                let assembled = try await downloadHLSPlaylistAudio(playlistURL: hlsURL, userAgent: iosUA)
+                return (assembled.data, assembled.codec ?? "aac", assembled.ext ?? "m4a")
+            }
+        }
+
+        throw YMAPIError.network("Не удалось скачать аудиопоток YouTube (попробуй включить VPN)")
+    }
+
+    private func fetchYouTubePlayerFormats(
+        videoId: String,
+        clientName: String,
+        clientVersion: String,
+        extraClientFields: [String: Any],
+        userAgent: String
+    ) async -> (directAudioURL: URL?, hlsURL: URL?)? {
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else { return nil }
+        var clientDict: [String: Any] = [
+            "clientName": clientName,
+            "clientVersion": clientVersion,
+            "hl": "ru",
+            "gl": "RU"
+        ]
+        for (k, v) in extraClientFields {
+            clientDict[k] = v
+        }
+        let payload: [String: Any] = [
+            "context": ["client": clientDict],
+            "videoId": videoId,
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = body
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let root = try? JSONDecoder().decode(JSONValue.self, from: data) else {
+            return nil
+        }
+
+        let adaptive = root["streamingData"]?["adaptiveFormats"]?.arrayValue ?? []
+        var bestAudio: (url: URL, bitrate: Int64)?
+        for item in adaptive {
+            let mime = item["mimeType"]?.strictString ?? ""
+            guard mime.contains("audio/mp4"),
+                  let rawURL = item["url"]?.strictString,
+                  !rawURL.contains(".m3u8"),
+                  let parsedURL = URL(string: rawURL) else {
+                continue
+            }
+            let br = item["bitrate"]?.intValue ?? 0
+            if bestAudio == nil || br > (bestAudio?.bitrate ?? 0) {
+                bestAudio = (parsedURL, br)
+            }
+        }
+
+        let hlsURL = (root["streamingData"]?["hlsManifestUrl"]?.strictString).flatMap(URL.init(string:))
+        return (bestAudio?.url, hlsURL)
+    }
+
+    private func fetchBinary(url: URL, userAgent: String) async throws -> Data {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 45
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode), data.count > 4096 else {
+            throw YMAPIError.network("Не удалось загрузить аудиофайл")
+        }
+        return data
+    }
+
+    /// Parses an HLS (.m3u8) audio playlist (master or media), fetches init map + all media segments concurrently in batches,
+    /// and concatenates them into a single offline-playable MP3 or fMP4 M4A file.
+    private func downloadHLSPlaylistAudio(
+        playlistURL: URL,
+        userAgent: String,
+        depth: Int = 0
+    ) async throws -> (data: Data, codec: String?, ext: String?) {
+        guard depth <= 3 else {
+            throw YMAPIError.network("Слишком глубокая вложенность HLS-плейлиста")
+        }
+
+        var req = URLRequest(url: playlistURL)
+        req.timeoutInterval = 20
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        let (m3uData, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let text = String(data: m3uData, encoding: .utf8) else {
+            throw YMAPIError.network("Не удалось прочитать HLS-плейлист")
+        }
+
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        // Reject encrypted HLS streams (SoundCloud public tracks are unencrypted)
+        if lines.contains(where: { $0.hasPrefix("#EXT-X-KEY:") && !$0.contains("METHOD=NONE") }) {
+            throw YMAPIError.network("Зашифрованный поток не поддерживается для офлайн-загрузки")
+        }
+
+        // If this is a master playlist, pick the dedicated AUDIO rendition first, or the lowest-bandwidth variant
+        if lines.contains(where: { $0.hasPrefix("#EXT-X-MEDIA:") && $0.contains("TYPE=AUDIO") }) {
+            for line in lines where line.hasPrefix("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO") {
+                if let uri = Self.extractQuotedAttribute(named: "URI", from: line),
+                   let childURL = URL(string: uri, relativeTo: playlistURL)?.absoluteURL {
+                    return try await downloadHLSPlaylistAudio(playlistURL: childURL, userAgent: userAgent, depth: depth + 1)
+                }
+            }
+        }
+
+        if lines.contains(where: { $0.hasPrefix("#EXT-X-STREAM-INF:") }) {
+            for i in 0..<lines.count where lines[i].hasPrefix("#EXT-X-STREAM-INF:") {
+                if i + 1 < lines.count {
+                    let next = lines[i + 1]
+                    if !next.isEmpty && !next.hasPrefix("#"),
+                       let childURL = URL(string: next, relativeTo: playlistURL)?.absoluteURL {
+                        return try await downloadHLSPlaylistAudio(playlistURL: childURL, userAgent: userAgent, depth: depth + 1)
+                    }
+                }
+            }
+        }
+
+        // Extract optional fMP4 init segment (#EXT-X-MAP:URI="...")
+        var initURL: URL?
+        for line in lines where line.hasPrefix("#EXT-X-MAP:") {
+            if let uri = Self.extractQuotedAttribute(named: "URI", from: line) {
+                initURL = URL(string: uri, relativeTo: playlistURL)?.absoluteURL
+                break
+            }
+        }
+
+        // Extract ordered segment URLs
+        var segmentURLs: [URL] = []
+        for line in lines {
+            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+            if let segURL = URL(string: line, relativeTo: playlistURL)?.absoluteURL {
+                segmentURLs.append(segURL)
+            }
+        }
+        guard !segmentURLs.isEmpty else {
+            throw YMAPIError.network("HLS-плейлист не содержит аудиосегментов")
+        }
+
+        var orderedURLs: [URL] = []
+        if let initURL {
+            orderedURLs.append(initURL)
+        }
+        orderedURLs.append(contentsOf: segmentURLs)
+
+        // Download segments in parallel batches of 6 while preserving exact sequence order
+        let urlSession = self.session
+        var chunks = Array<Data?>(repeating: nil, count: orderedURLs.count)
+        let batchSize = 6
+        var offset = 0
+        while offset < orderedURLs.count {
+            let end = min(offset + batchSize, orderedURLs.count)
+            let range = offset..<end
+            let urlsSlice = Array(orderedURLs[range])
+
+            try await withThrowingTaskGroup(of: (Int, Data).self) { group in
+                for (localIdx, segURL) in urlsSlice.enumerated() {
+                    let globalIdx = offset + localIdx
+                    group.addTask {
+                        var segReq = URLRequest(url: segURL)
+                        segReq.timeoutInterval = 25
+                        segReq.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+                        let (segData, segResp) = try await urlSession.data(for: segReq)
+                        guard let segHttp = segResp as? HTTPURLResponse,
+                              (200..<300).contains(segHttp.statusCode),
+                              !segData.isEmpty else {
+                            throw YMAPIError.network("Ошибка загрузки аудиосегмента")
+                        }
+                        return (globalIdx, segData)
+                    }
+                }
+                for try await (idx, segData) in group {
+                    chunks[idx] = segData
+                }
+            }
+            offset = end
+        }
+
+        var combined = Data()
+        for chunk in chunks {
+            guard let chunk else {
+                throw YMAPIError.network("Не все аудиосегменты загрузились")
+            }
+            combined.append(chunk)
+        }
+
+        guard combined.count > 4096 else {
+            throw YMAPIError.network("Загруженный поток оказался пустым")
+        }
+
+        // Detect resulting format from magic bytes or init map
+        let detected = CensorBypassService.detectAudioFormat(from: combined)
+        if initURL != nil || detected.ext == "m4a" {
+            return (combined, "aac", "m4a")
+        }
+        return (combined, detected.codec, detected.ext)
+    }
+
+    private nonisolated static func extractQuotedAttribute(named name: String, from line: String) -> String? {
+        let token = "\(name)=\""
+        guard let startRange = line.range(of: token) else { return nil }
+        let rest = line[startRange.upperBound...]
+        guard let endQuote = rest.firstIndex(of: "\"") else { return nil }
+        return String(rest[..<endQuote])
+    }
+
+    /// Resolves a direct downloadable audio file URL (legacy helper kept for compatibility).
     func resolveDownloadStream(for track: YMTrack) async throws -> YMStreamInfo {
         if track.id.hasPrefix("sc:") {
             let rawId = String(track.id.dropFirst(3))

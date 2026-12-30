@@ -154,6 +154,34 @@ actor AudioDiskCache {
         return (target, resolvedCodec.isEmpty ? resolvedExt : resolvedCodec, isCensor)
     }
 
+    /// Saves already-assembled audio bytes (e.g. merged SoundCloud/YouTube HLS segments or direct download) to permanent offline storage.
+    func saveDownloadedData(
+        _ data: Data,
+        trackId: String,
+        codec: String,
+        ext: String,
+        isCensor: Bool = false
+    ) throws -> (url: URL, codec: String, isCensorReplaced: Bool) {
+        if let existing = downloadedFileURL(trackId: trackId) {
+            return existing
+        }
+        guard data.count > 4096 else {
+            throw YMAPIError.network("Скачанный файл поврежден или пуст")
+        }
+        if Self.isInvalidAudioHeader(data.prefix(64)) {
+            throw YMAPIError.network("Некорректный формат аудиофайла")
+        }
+
+        let cleanExt = ext.isEmpty ? fileExtension(for: codec, url: URL(fileURLWithPath: "track.mp3")) : ext.lowercased()
+        let prefix = isCensor ? "dl_censor_" : "dl_"
+        let target = downloadsDirectory.appendingPathComponent("\(prefix)\(canonicalTrackKey(trackId)).\(cleanExt)")
+        if fileManager.fileExists(atPath: target.path) {
+            try? fileManager.removeItem(at: target)
+        }
+        try data.write(to: target, options: .atomic)
+        return (target, codec.isEmpty ? cleanExt : codec, isCensor)
+    }
+
     func removeDownload(trackId: String) {
         let key = canonicalTrackKey(trackId)
         for prefix in ["dl_\(key)", "dl_censor_\(key)"] {

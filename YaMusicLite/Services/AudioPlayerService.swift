@@ -28,6 +28,7 @@ final class AudioPlayerService: ObservableObject {
     @Published private(set) var isShuffle: Bool = false
     @Published private(set) var repeatMode: YMRepeatMode = .off
     @Published private(set) var isWave: Bool = false
+    @Published private(set) var isStartingWave: Bool = false
     @Published private(set) var stationId: String = YandexAPIClient.defaultStation
     @Published private(set) var stationName: String = "Моя волна"
     @Published private(set) var currentStreamInfo: YMStreamInfo?
@@ -447,6 +448,7 @@ final class AudioPlayerService: ObservableObject {
         let clampedIndex = max(0, min(startIndex, valid.count - 1))
 
         isWave = false
+        isStartingWave = false
         waveGeneration &+= 1
         waveSessionId = nil
         waveBatchId = nil
@@ -470,6 +472,7 @@ final class AudioPlayerService: ObservableObject {
         let valid = tracks.filter { !$0.id.isEmpty }
         guard !valid.isEmpty else { return }
         isWave = false
+        isStartingWave = false
         waveGeneration &+= 1
         waveSessionId = nil
         waveBatchId = nil
@@ -521,13 +524,29 @@ final class AudioPlayerService: ObservableObject {
     }
 
     func startWave(station: String = YandexAPIClient.defaultStation, name: String = "Моя волна") async {
+        // Avoid cancelling and restarting from scratch if user double-taps while the same station is already loading
+        if isStartingWave && stationId == station {
+            return
+        }
+
         loadGeneration &+= 1
         waveGeneration &+= 1
         let waveGen = loadGeneration
 
+        let prevStationId = stationId
+        let prevStationName = stationName
+
         errorMessage = nil
+        stationId = station
+        stationName = name
+        isStartingWave = true
         isLoadingTrack = true
         waveNeedsRefreshOnResume = false
+        defer {
+            if waveGen == loadGeneration {
+                isStartingWave = false
+            }
+        }
 
         do {
             var sessionId: String? = nil
@@ -540,10 +559,10 @@ final class AudioPlayerService: ObservableObject {
                 recent.insert(currentBaseId)
             }
 
-            // Up to 6 requests passing ALL delivered track IDs (mashiro + Rotor Session v2 formula)
-            // until we collect at least 8 genuinely fresh tracks never heard in recent 500-track history
-            for _ in 0..<6 {
-                if fresh.count >= 8 { break }
+            // Up to 4 requests passing ALL delivered track IDs until we have at least 4 fresh tracks
+            // (so playback starts almost immediately, while extendWave() tops up the queue in the background)
+            for _ in 0..<4 {
+                if fresh.count >= 4 { break }
                 let response = try await api.waveSession(
                     station: station,
                     sessionId: sessionId,
@@ -586,6 +605,8 @@ final class AudioPlayerService: ObservableObject {
             }
 
             guard !chosen.isEmpty else {
+                stationId = prevStationId
+                stationName = prevStationName
                 isLoadingTrack = false
                 errorMessage = "Волна не вернула треков. Попробуй еще раз."
                 return
@@ -618,6 +639,8 @@ final class AudioPlayerService: ObservableObject {
             await loadCurrentTrack(autoplay: true, startAt: 0)
         } catch {
             guard waveGen == loadGeneration else { return }
+            stationId = prevStationId
+            stationName = prevStationName
             isLoadingTrack = false
             errorMessage = error.localizedDescription
         }
@@ -693,6 +716,7 @@ final class AudioPlayerService: ObservableObject {
         progress.duration = 0
         currentStreamInfo = nil
         isWave = false
+        isStartingWave = false
         waveSessionId = nil
         waveBatchId = nil
         waveNeedsRefreshOnResume = false
@@ -889,11 +913,12 @@ final class AudioPlayerService: ObservableObject {
         }
 
         if track.isExternal {
-            let info = try await ExternalAudioService.shared.resolveDownloadStream(for: track)
-            _ = try await AudioDiskCache.shared.downloadToPermanentStorage(
-                from: info.url,
+            let downloaded = try await ExternalAudioService.shared.downloadExternalAudio(for: track)
+            _ = try await AudioDiskCache.shared.saveDownloadedData(
+                downloaded.data,
                 trackId: track.id,
-                codec: info.codec
+                codec: downloaded.codec,
+                ext: downloaded.ext
             )
             return
         }

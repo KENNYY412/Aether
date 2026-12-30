@@ -164,12 +164,14 @@ struct HomeView: View {
                 style: settings.waveVisualStyle,
                 accentColor: settings.accentColor,
                 accentForegroundColor: settings.accentForegroundColor,
-                activeTitle: player.isWave ? player.stationName : "Моя волна",
-                subtitle: waveSubtitle,
+                activeTitle: (player.isWave || player.isStartingWave) ? player.stationName : "Моя волна",
+                subtitle: player.isStartingWave ? "Подбираем свежие треки..." : waveSubtitle,
                 isWavePlaying: isMyWaveActive && player.isPlaying,
-                isLoading: isMyWaveActive && player.isLoadingTrack,
+                isLoading: player.isStartingWave || (isMyWaveActive && player.isLoadingTrack),
                 isVisible: appState.selectedTab == .home && !appState.showFullPlayer,
                 onPlayToggle: {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    if player.isStartingWave { return }
                     if isMyWaveActive && player.currentTrack != nil {
                         player.togglePlayPause()
                     } else {

@@ -1,4 +1,3 @@
-import AVKit
 import SwiftUI
 import UIKit
 
@@ -399,30 +398,11 @@ struct FullPlayerView: View {
 
             Spacer(minLength: 10)
 
-            // Native AirPlay / Audio output picker (entire pill forwards hitTest to AVRoutePickerView's button)
-            VStack(spacing: 10) {
-                HStack(spacing: 7) {
-                    Image(systemName: "airplayaudio")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.78))
-                    Text("Вывод звука")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Color.white.opacity(0.72))
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(Color.white.opacity(0.08))
-                .clipShape(Capsule())
-                .overlay {
-                    AirPlayRoutePickerView(activeTintColor: UIColor(settings.accentColor))
-                        .opacity(0.015)
-                }
-
-                Capsule()
-                    .fill(Color.white.opacity(0.24))
-                    .frame(width: 34, height: 4)
-            }
-            .padding(.bottom, 10)
+            // Subtle scroll-down hint for the hidden below-the-fold dock
+            Capsule()
+                .fill(Color.white.opacity(0.24))
+                .frame(width: 34, height: 4)
+                .padding(.bottom, 12)
         }
     }
 
@@ -988,32 +968,5 @@ private struct InlineMiniLyricsCard: View {
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(.plain)
-    }
-}
-
-private final class FullHitRoutePickerView: AVRoutePickerView {
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard bounds.contains(point), !isHidden, isUserInteractionEnabled else { return nil }
-        if let button = subviews.first(where: { $0 is UIButton }) {
-            return button
-        }
-        return super.hitTest(point, with: event)
-    }
-}
-
-private struct AirPlayRoutePickerView: UIViewRepresentable {
-    let activeTintColor: UIColor
-
-    func makeUIView(context: Context) -> AVRoutePickerView {
-        let picker = FullHitRoutePickerView()
-        picker.tintColor = .clear
-        picker.activeTintColor = activeTintColor
-        picker.prioritizesVideoDevices = false
-        picker.backgroundColor = .clear
-        return picker
-    }
-
-    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
-        uiView.activeTintColor = activeTintColor
     }
 }

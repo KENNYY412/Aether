@@ -279,6 +279,31 @@ struct SettingsView: View {
                             .background(Theme.surface2)
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
+                        if let geniusPortalURL = URL(string: "https://genius.com/api-clients") {
+                            Link(destination: geniusPortalURL) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "arrow.up.right.square")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text("Получить токен на genius.com/api-clients")
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .opacity(0.7)
+                                }
+                                .foregroundStyle(settings.accentColor)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(settings.accentColor.opacity(0.12))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                        }
+
+                        Text("Зайди по ссылке -> создай API Client -> нажми «Generate Access Token» -> скопируй и вставь сюда.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.foregroundDim)
+                            .fixedSize(horizontal: false, vertical: true)
+
                         HStack(spacing: 10) {
                             Button {
                                 settings.saveGeniusToken(geniusTokenInput)
@@ -320,7 +345,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Genius API")
                 } footer: {
-                    Text("Токен Genius можно получить бесплатно на genius.com/api-clients. Хранится только локально в iOS Keychain.")
+                    Text("Токен нужен для разборов и аннотаций строк в тексте песен. Хранится локально на устройстве.")
                         .foregroundStyle(Theme.foregroundFaint)
                 }
 

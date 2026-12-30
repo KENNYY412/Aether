@@ -5,6 +5,17 @@ struct SleepTimerSheetView: View {
     @EnvironmentObject private var settings: SettingsStore
     @Environment(\.dismiss) private var dismiss
 
+    @State private var customMinutes: Int = 20
+    @State private var customMinutesText: String = "20"
+
+    private var parsedCustomMinutes: Int {
+        let digits = customMinutesText.filter(\.isNumber)
+        if let val = Int(digits), val > 0 {
+            return min(480, max(1, val))
+        }
+        return customMinutes
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -44,8 +55,68 @@ struct SleepTimerSheetView: View {
                     timerRow("Через 60 минут", option: .minutes(60))
                     timerRow("В конце текущего трека", option: .endOfTrack)
                 }
+
+                Section("Своё время (минуты)") {
+                    VStack(spacing: 12) {
+                        HStack(spacing: 12) {
+                            TextField("Минуты", text: $customMinutesText)
+                                .keyboardType(.numberPad)
+                                .font(.title3.weight(.bold).monospacedDigit())
+                                .foregroundStyle(Theme.foreground)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .frame(width: 92)
+                                .background(Theme.surface2)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .onChange(of: customMinutesText) { newValue in
+                                    let digits = String(newValue.filter(\.isNumber).prefix(3))
+                                    if digits != newValue {
+                                        customMinutesText = digits
+                                    }
+                                    if let val = Int(digits), val >= 1 {
+                                        customMinutes = min(480, val)
+                                    }
+                                }
+
+                            Text("мин")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.foregroundDim)
+
+                            Spacer()
+
+                            Stepper("", value: Binding(
+                                get: { customMinutes },
+                                set: { nextVal in
+                                    let clamped = min(480, max(1, nextVal))
+                                    customMinutes = clamped
+                                    customMinutesText = "\(clamped)"
+                                }
+                            ), in: 1...480, step: 5)
+                            .labelsHidden()
+                        }
+
+                        Button {
+                            let mins = parsedCustomMinutes
+                            player.setSleepTimer(.minutes(mins))
+                            dismiss()
+                        } label: {
+                            let mins = parsedCustomMinutes
+                            Text("Установить на \(mins) \(YMTimeFormat.plural(mins, one: "минуту", few: "минуты", many: "минут"))")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(settings.accentForegroundColor)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(settings.accentColor)
+                                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.vertical, 4)
+                    .listRowBackground(Theme.surface)
+                }
             }
             .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
             .background(Theme.background.ignoresSafeArea())
             .navigationTitle("Таймер сна")
             .navigationBarTitleDisplayMode(.inline)
@@ -55,7 +126,7 @@ struct SleepTimerSheetView: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
         .preferredColorScheme(.dark)
         .tint(settings.accentColor)
     }

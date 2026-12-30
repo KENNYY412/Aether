@@ -24,6 +24,7 @@ final class SettingsStore: ObservableObject {
         static let crossfadeSeconds = "ym_crossfade_seconds_v1"
         static let preloadNextTrack = "ym_preload_next_track_v1"
         static let autoDownloadLikedTracks = "aether_auto_download_liked_v1"
+        static let geniusTokenBackup = "aether_genius_token_backup_v1"
     }
 
     @Published var audioQuality: YMAudioQuality {
@@ -173,26 +174,49 @@ final class SettingsStore: ObservableObject {
 
         self.autoDownloadLikedTracks = defaults.bool(forKey: Keys.autoDownloadLikedTracks)
 
-        self.hasGeniusToken = (KeychainStore.load(.geniusAccessToken) != nil)
+        if let kcToken = KeychainStore.load(.geniusAccessToken), !kcToken.isEmpty {
+            if defaults.string(forKey: Keys.geniusTokenBackup) != kcToken {
+                defaults.set(kcToken, forKey: Keys.geniusTokenBackup)
+            }
+            self.hasGeniusToken = true
+        } else if let backup = defaults.string(forKey: Keys.geniusTokenBackup)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !backup.isEmpty {
+            // Restore Genius token into Keychain if sideload re-signing cleared the Keychain group
+            KeychainStore.save(backup, for: .geniusAccessToken)
+            self.hasGeniusToken = true
+        } else {
+            self.hasGeniusToken = false
+        }
     }
 
     var geniusToken: String? {
-        KeychainStore.load(.geniusAccessToken)
+        if let kc = KeychainStore.load(.geniusAccessToken), !kc.isEmpty {
+            return kc
+        }
+        if let backup = defaults.string(forKey: Keys.geniusTokenBackup)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !backup.isEmpty {
+            KeychainStore.save(backup, for: .geniusAccessToken)
+            return backup
+        }
+        return nil
     }
 
     func saveGeniusToken(_ raw: String) {
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.isEmpty {
             KeychainStore.delete(.geniusAccessToken)
+            defaults.removeObject(forKey: Keys.geniusTokenBackup)
             hasGeniusToken = false
         } else {
             KeychainStore.save(cleaned, for: .geniusAccessToken)
+            defaults.set(cleaned, forKey: Keys.geniusTokenBackup)
             hasGeniusToken = true
         }
     }
 
     func clearGeniusToken() {
         KeychainStore.delete(.geniusAccessToken)
+        defaults.removeObject(forKey: Keys.geniusTokenBackup)
         hasGeniusToken = false
     }
 
