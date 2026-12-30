@@ -30,7 +30,7 @@ struct StatsView: View {
                     )
                 }
 
-                if stats.snapshot.totalPlays == 0 && stats.snapshot.totalSeconds < 5 {
+                if stats.topTracks.isEmpty && stats.topArtists.isEmpty {
                     VStack(spacing: 12) {
                         Image(systemName: "chart.bar.xaxis")
                             .font(.system(size: 40))

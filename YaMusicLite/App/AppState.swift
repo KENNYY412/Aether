@@ -234,6 +234,7 @@ final class AppState: ObservableObject {
         KeychainStore.delete(.yandexOAuthToken)
         PersistenceStore.clearProfile()
         PersistenceStore.clearLibraryCaches()
+        PersistenceStore.clearLikedExternalTracks()
         PersistenceStore.clearWaveHistory()
         await api.updateToken("")
 

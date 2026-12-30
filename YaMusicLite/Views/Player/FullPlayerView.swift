@@ -665,7 +665,7 @@ struct FullPlayerView: View {
                     }
                 }
 
-                if player.isCensorAvailableForCurrent {
+                if settings.censorBypassEnabled && player.isCensorAvailableForCurrent {
                     Button {
                         Task {
                             let prefersOrig = await player.toggleCensorVersionForCurrent()

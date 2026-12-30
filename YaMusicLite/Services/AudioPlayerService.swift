@@ -1130,18 +1130,6 @@ final class AudioPlayerService: ObservableObject {
                 let item = AVPlayerItem(asset: AVURLAsset(url: downloaded.url))
                 item.audioTimePitchAlgorithm = .timeDomain
                 startPreparedItem(item, info: info, track: track, generation: gen, autoplay: autoplay, useCrossfade: useCrossfade)
-
-                // Non-blocking background check so dead Wi-Fi NEVER stalls offline playback
-                if !track.isExternal && !downloaded.isCensorReplaced {
-                    let targetId = track.id
-                    Task(priority: .utility) { [weak self] in
-                        let known = await CensorBypassService.shared.isKnownCensored(targetId)
-                        await MainActor.run {
-                            guard let self, self.loadGeneration == gen, self.currentTrack?.id == targetId else { return }
-                            self.isCensorAvailableForCurrent = known
-                        }
-                    }
-                }
                 return
             }
         }
