@@ -27,9 +27,8 @@ struct MiniPlayerBar: View {
                         .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(track.title)
+                        Text(Theme.styledTrackTitle(track.title, primary: Theme.foreground, muted: Theme.foregroundFaint))
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.foreground)
                             .lineLimit(1)
 
                         Text(track.artistNames)

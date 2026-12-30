@@ -111,6 +111,15 @@ struct YMPlaylist: Codable, Identifiable, Hashable, Sendable {
     var id: String { "\(ownerUid):\(kind)" }
 }
 
+struct YMExternalPlaylist: Identifiable, Hashable, Sendable {
+    let id: String
+    let title: String
+    let author: String
+    let trackCount: Int
+    let coverURL: String?
+    let source: String
+}
+
 struct YMSearchResult: Sendable {
     let tracks: [YMTrack]
     let albums: [YMAlbumBrief]
@@ -131,6 +140,7 @@ struct YMStreamInfo: Sendable {
     let bitrate: Int64
     let source: String
     let isCensorReplaced: Bool
+    var httpHeaders: [String: String] = [:]
 
     var qualityBadge: String {
         if isCensorReplaced {

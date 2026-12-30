@@ -16,6 +16,20 @@ actor ExternalAudioService {
     struct SearchBundle: Sendable {
         let soundcloud: [YMTrack]
         let youtube: [YMTrack]
+        let soundcloudPlaylists: [YMExternalPlaylist]
+        let youtubePlaylists: [YMExternalPlaylist]
+
+        init(
+            soundcloud: [YMTrack],
+            youtube: [YMTrack],
+            soundcloudPlaylists: [YMExternalPlaylist] = [],
+            youtubePlaylists: [YMExternalPlaylist] = []
+        ) {
+            self.soundcloud = soundcloud
+            self.youtube = youtube
+            self.soundcloudPlaylists = soundcloudPlaylists
+            self.youtubePlaylists = youtubePlaylists
+        }
 
         var all: [YMTrack] {
             var merged: [YMTrack] = []
@@ -27,8 +41,18 @@ actor ExternalAudioService {
             return merged
         }
 
+        var allPlaylists: [YMExternalPlaylist] {
+            var merged: [YMExternalPlaylist] = []
+            let count = max(soundcloudPlaylists.count, youtubePlaylists.count)
+            for i in 0..<count {
+                if i < soundcloudPlaylists.count { merged.append(soundcloudPlaylists[i]) }
+                if i < youtubePlaylists.count { merged.append(youtubePlaylists[i]) }
+            }
+            return merged
+        }
+
         var isEmpty: Bool {
-            soundcloud.isEmpty && youtube.isEmpty
+            soundcloud.isEmpty && youtube.isEmpty && soundcloudPlaylists.isEmpty && youtubePlaylists.isEmpty
         }
     }
 
@@ -62,8 +86,429 @@ actor ExternalAudioService {
 
         async let scTask = searchSoundCloud(query: trimmed, limit: 25)
         async let ytTask = searchYouTube(query: trimmed)
-        let (sc, yt) = await (scTask, ytTask)
-        return SearchBundle(soundcloud: sc, youtube: yt)
+        async let scPlaylistsTask = searchSoundCloudPlaylists(query: trimmed)
+        async let ytPlaylistsTask = searchYouTubePlaylists(query: trimmed)
+
+        let (sc, yt, scPl, ytPl) = await (scTask, ytTask, scPlaylistsTask, ytPlaylistsTask)
+        return SearchBundle(
+            soundcloud: sc,
+            youtube: yt,
+            soundcloudPlaylists: scPl,
+            youtubePlaylists: ytPl
+        )
+    }
+
+    // MARK: - External Playlists (SoundCloud & YouTube)
+
+    private func searchSoundCloudPlaylists(query: String) async -> [YMExternalPlaylist] {
+        guard var cid = await soundCloudClientId() else { return [] }
+        let encoded = YMURLHelper.encodeQueryComponent(query)
+
+        func runSearch(clientId: String) async -> (Int, Data?) {
+            guard let url = URL(string: "https://api-v2.soundcloud.com/search/playlists?q=\(encoded)&client_id=\(clientId)&limit=10") else {
+                return (0, nil)
+            }
+            var req = URLRequest(url: url)
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+            guard let (data, resp) = try? await session.data(for: req),
+                  let http = resp as? HTTPURLResponse else {
+                return (0, nil)
+            }
+            return (http.statusCode, data)
+        }
+
+        var (status, data) = await runSearch(clientId: cid)
+        if status == 401 || status == 403 {
+            if let fresh = await soundCloudClientId(forceRefresh: true) {
+                cid = fresh
+                (status, data) = await runSearch(clientId: cid)
+            }
+        }
+        guard (200..<300).contains(status), let data,
+              let root = try? JSONDecoder().decode(JSONValue.self, from: data),
+              let collection = root["collection"]?.arrayValue else {
+            return []
+        }
+
+        var playlists: [YMExternalPlaylist] = []
+        for item in collection {
+            guard let rawId = item["id"]?.stringValue, !rawId.isEmpty,
+                  let title = item["title"]?.strictString, !title.isEmpty else {
+                continue
+            }
+            let count = Int(item["track_count"]?.intValue ?? 0)
+            guard count >= 2 else { continue }
+            let author = item["user"]?["username"]?.strictString ?? "SoundCloud"
+            let rawArt = item["artwork_url"]?.strictString
+                ?? item["tracks"]?.arrayValue?.first?["artwork_url"]?.strictString
+                ?? item["user"]?["avatar_url"]?.strictString
+            let art = rawArt?.replacingOccurrences(of: "-large", with: "-t300x300")
+            playlists.append(YMExternalPlaylist(
+                id: "sc_pl:\(rawId)",
+                title: title,
+                author: author,
+                trackCount: count,
+                coverURL: art,
+                source: "SoundCloud"
+            ))
+        }
+        return playlists
+    }
+
+    private func searchYouTubePlaylists(query: String) async -> [YMExternalPlaylist] {
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false") else { return [] }
+        let payload: [String: Any] = [
+            "context": [
+                "client": [
+                    "clientName": "WEB",
+                    "clientVersion": "2.20250101.00.00",
+                    "hl": "ru",
+                    "gl": "RU"
+                ]
+            ],
+            "query": query,
+            "params": "EgIQAw%3D%3D"
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return [] }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = body
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let root = try? JSONDecoder().decode(JSONValue.self, from: data) else {
+            return []
+        }
+
+        var playlists: [YMExternalPlaylist] = []
+        var seen: Set<String> = []
+        Self.collectYouTubePlaylists(from: root, into: &playlists, seen: &seen, limit: 8)
+        return playlists
+    }
+
+    private static func collectYouTubePlaylists(
+        from node: JSONValue,
+        into out: inout [YMExternalPlaylist],
+        seen: inout Set<String>,
+        limit: Int
+    ) {
+        guard out.count < limit else { return }
+        switch node {
+        case .object(let dict):
+            if let pl = dict["playlistRenderer"] {
+                if let parsed = parseYouTubePlaylistRenderer(pl), seen.insert(parsed.id).inserted {
+                    out.append(parsed)
+                }
+                return
+            }
+            if let lockup = dict["lockupViewModel"] {
+                if let parsed = parseYouTubeLockupPlaylist(lockup), seen.insert(parsed.id).inserted {
+                    out.append(parsed)
+                }
+                return
+            }
+            for value in dict.values {
+                collectYouTubePlaylists(from: value, into: &out, seen: &seen, limit: limit)
+                if out.count >= limit { return }
+            }
+        case .array(let arr):
+            for value in arr {
+                collectYouTubePlaylists(from: value, into: &out, seen: &seen, limit: limit)
+                if out.count >= limit { return }
+            }
+        default:
+            break
+        }
+    }
+
+    private static func parseYouTubePlaylistRenderer(_ node: JSONValue) -> YMExternalPlaylist? {
+        guard let plId = node["playlistId"]?.strictString, !plId.isEmpty else { return nil }
+        let title = node["title"]?["simpleText"]?.strictString
+            ?? node["title"]?["runs"]?.arrayValue?.compactMap { $0["text"]?.strictString }.joined()
+            ?? ""
+        guard !title.isEmpty else { return nil }
+        let countStr = node["videoCount"]?.strictString ?? ""
+        let count = Int(countStr.filter(\.isNumber)) ?? 0
+        guard count >= 2 else { return nil }
+        let author = node["shortBylineText"]?["runs"]?.arrayValue?.first?["text"]?.strictString
+            ?? node["longBylineText"]?["runs"]?.arrayValue?.first?["text"]?.strictString
+            ?? "YouTube"
+        let cover = node["thumbnails"]?.arrayValue?.first?["thumbnails"]?.arrayValue?.last?["url"]?.strictString
+            ?? node["thumbnail"]?["thumbnails"]?.arrayValue?.last?["url"]?.strictString
+        return YMExternalPlaylist(
+            id: "yt_pl:\(plId)",
+            title: title,
+            author: author,
+            trackCount: count,
+            coverURL: cover,
+            source: "YouTube"
+        )
+    }
+
+    private static func parseYouTubeLockupPlaylist(_ node: JSONValue) -> YMExternalPlaylist? {
+        guard node["contentType"]?.strictString == "LOCKUP_CONTENT_TYPE_PLAYLIST",
+              let plId = node["contentId"]?.strictString, !plId.isEmpty else {
+            return nil
+        }
+        let title = node["metadata"]?["lockupMetadataViewModel"]?["title"]?["content"]?.strictString ?? ""
+        guard !title.isEmpty else { return nil }
+        let metaRows = node["metadata"]?["lockupMetadataViewModel"]?["metadata"]?["contentMetadataViewModel"]?["metadataRows"]?.arrayValue ?? []
+        let author = metaRows.first?["metadataParts"]?.arrayValue?.first?["text"]?["content"]?.strictString ?? "YouTube"
+        let cover = node["contentImage"]?["collectionThumbnailViewModel"]?["primaryThumbnail"]?["thumbnailViewModel"]?["image"]?["sources"]?.arrayValue?.last?["url"]?.strictString
+        var count = 0
+        if let overlays = node["contentImage"]?["collectionThumbnailViewModel"]?["primaryThumbnail"]?["thumbnailViewModel"]?["overlays"]?.arrayValue {
+            for ov in overlays {
+                if let badgeText = ov["thumbnailOverlayBadgeViewModel"]?["thumbnailBadges"]?.arrayValue?.first?["thumbnailBadgeViewModel"]?["text"]?.strictString {
+                    let digits = badgeText.filter(\.isNumber)
+                    if let parsed = Int(digits), parsed > 0 {
+                        count = parsed
+                        break
+                    }
+                }
+            }
+        }
+        return YMExternalPlaylist(
+            id: "yt_pl:\(plId)",
+            title: title,
+            author: author,
+            trackCount: max(count, 2),
+            coverURL: cover,
+            source: "YouTube"
+        )
+    }
+
+    func fetchExternalPlaylistTracks(_ playlist: YMExternalPlaylist) async throws -> [YMTrack] {
+        if playlist.id.hasPrefix("sc_pl:") {
+            let rawId = String(playlist.id.dropFirst(6))
+            return try await fetchSoundCloudPlaylistTracks(playlistId: rawId)
+        }
+        if playlist.id.hasPrefix("yt_pl:") {
+            let rawId = String(playlist.id.dropFirst(6))
+            return try await fetchYouTubePlaylistTracks(playlistId: rawId)
+        }
+        throw YMAPIError.invalidURL
+    }
+
+    private func fetchSoundCloudPlaylistTracks(playlistId: String) async throws -> [YMTrack] {
+        guard var cid = await soundCloudClientId() else {
+            throw YMAPIError.network("SoundCloud недоступен")
+        }
+
+        func fetchPlaylist(clientId: String) async -> (Int, Data?) {
+            guard let url = URL(string: "https://api-v2.soundcloud.com/playlists/\(playlistId)?client_id=\(clientId)") else {
+                return (0, nil)
+            }
+            var req = URLRequest(url: url)
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+            guard let (data, resp) = try? await session.data(for: req),
+                  let http = resp as? HTTPURLResponse else {
+                return (0, nil)
+            }
+            return (http.statusCode, data)
+        }
+
+        var (status, data) = await fetchPlaylist(clientId: cid)
+        if status == 401 || status == 403 {
+            if let fresh = await soundCloudClientId(forceRefresh: true) {
+                cid = fresh
+                (status, data) = await fetchPlaylist(clientId: cid)
+            }
+        }
+        guard (200..<300).contains(status), let data,
+              let root = try? JSONDecoder().decode(JSONValue.self, from: data),
+              let rawTracks = root["tracks"]?.arrayValue else {
+            throw YMAPIError.network("Не удалось загрузить плейлист SoundCloud")
+        }
+
+        var fullById: [String: YMTrack] = [:]
+        var orderedIds: [String] = []
+        var missingStubIds: [String] = []
+
+        for item in rawTracks {
+            guard let rawId = item["id"]?.stringValue, !rawId.isEmpty else { continue }
+            orderedIds.append(rawId)
+            if let parsed = parseSoundCloudTrackNode(item) {
+                fullById[rawId] = parsed
+            } else {
+                missingStubIds.append(rawId)
+            }
+        }
+
+        // Hydrate stub track IDs in batches of 40 via /tracks?ids=...
+        var offset = 0
+        while offset < missingStubIds.count {
+            let slice = Array(missingStubIds[offset..<min(offset + 40, missingStubIds.count)])
+            offset += 40
+            let idsParam = slice.joined(separator: ",")
+            guard let batchURL = URL(string: "https://api-v2.soundcloud.com/tracks?ids=\(idsParam)&client_id=\(cid)") else {
+                continue
+            }
+            var bReq = URLRequest(url: batchURL)
+            bReq.setValue("application/json", forHTTPHeaderField: "Accept")
+            bReq.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+            if let (bData, bResp) = try? await session.data(for: bReq),
+               let bHttp = bResp as? HTTPURLResponse, (200..<300).contains(bHttp.statusCode),
+               let arr = try? JSONDecoder().decode(JSONValue.self, from: bData).arrayValue {
+                for item in arr {
+                    if let rawId = item["id"]?.stringValue, let parsed = parseSoundCloudTrackNode(item) {
+                        fullById[rawId] = parsed
+                    }
+                }
+            }
+        }
+
+        return orderedIds.compactMap { fullById[$0] }
+    }
+
+    private func parseSoundCloudTrackNode(_ item: JSONValue) -> YMTrack? {
+        guard let rawId = item["id"]?.stringValue, !rawId.isEmpty,
+              let title = item["title"]?.strictString, !title.isEmpty else {
+            return nil
+        }
+        let rawTranscodings = item["media"]?["transcodings"]?.arrayValue ?? []
+        let transcodings: [SCTranscoding] = rawTranscodings.compactMap { node in
+            guard let tURL = node["url"]?.strictString, !tURL.isEmpty else { return nil }
+            return SCTranscoding(
+                url: tURL,
+                protocolName: node["format"]?["protocol"]?.strictString ?? "",
+                mimeType: node["format"]?["mime_type"]?.strictString ?? ""
+            )
+        }
+        guard !transcodings.isEmpty else { return nil }
+
+        let durationMs = item["duration"]?.intValue ?? 0
+        let fullDurationMs = item["full_duration"]?.intValue ?? durationMs
+        if fullDurationMs > 60_000 && durationMs > 0 && durationMs <= 32_000 {
+            return nil
+        }
+        let effectiveDur = durationMs > 0 ? durationMs : fullDurationMs
+        guard effectiveDur >= 20_000 else { return nil }
+
+        let trackId = "sc:\(rawId)"
+        scTranscodingsByTrackId[trackId] = transcodings
+
+        let rawArtist = item["user"]?["username"]?.strictString ?? "SoundCloud"
+        let cleaned = Self.normalizeExternalMetadata(rawTitle: title, rawArtist: rawArtist)
+        let rawArt = item["artwork_url"]?.strictString ?? item["user"]?["avatar_url"]?.strictString
+        let artSmall = rawArt?.replacingOccurrences(of: "-large", with: "-t300x300")
+        let artLarge = rawArt?.replacingOccurrences(of: "-large", with: "-t500x500")
+
+        return YMTrack(
+            id: trackId,
+            title: cleaned.title,
+            artists: [YMArtist(id: "ext_sc:\(cleaned.artist.lowercased())", name: cleaned.artist, coverURL: nil)],
+            albumId: nil,
+            albumTitle: "SoundCloud",
+            coverURL: artSmall,
+            coverURLLarge: artLarge ?? artSmall,
+            durationMs: effectiveDur,
+            available: true
+        )
+    }
+
+    private func fetchYouTubePlaylistTracks(playlistId: String) async throws -> [YMTrack] {
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false") else {
+            throw YMAPIError.invalidURL
+        }
+        let browseId = playlistId.hasPrefix("VL") ? playlistId : "VL\(playlistId)"
+        let payload: [String: Any] = [
+            "context": [
+                "client": [
+                    "clientName": "WEB",
+                    "clientVersion": "2.20250101.00.00",
+                    "hl": "ru",
+                    "gl": "RU"
+                ]
+            ],
+            "browseId": browseId
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
+            throw YMAPIError.invalidURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = body
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let root = try? JSONDecoder().decode(JSONValue.self, from: data) else {
+            throw YMAPIError.network("Не удалось загрузить плейлист YouTube")
+        }
+
+        var tracks: [YMTrack] = []
+        var seen: Set<String> = []
+        Self.collectYouTubePlaylistVideos(from: root, into: &tracks, seen: &seen, limit: 100)
+        return tracks
+    }
+
+    private static func collectYouTubePlaylistVideos(
+        from node: JSONValue,
+        into out: inout [YMTrack],
+        seen: inout Set<String>,
+        limit: Int
+    ) {
+        guard out.count < limit else { return }
+        switch node {
+        case .object(let dict):
+            if let item = dict["playlistVideoRenderer"] {
+                if let parsed = parseYouTubePlaylistVideo(item), seen.insert(parsed.id).inserted {
+                    out.append(parsed)
+                }
+                return
+            }
+            for value in dict.values {
+                collectYouTubePlaylistVideos(from: value, into: &out, seen: &seen, limit: limit)
+                if out.count >= limit { return }
+            }
+        case .array(let arr):
+            for value in arr {
+                collectYouTubePlaylistVideos(from: value, into: &out, seen: &seen, limit: limit)
+                if out.count >= limit { return }
+            }
+        default:
+            break
+        }
+    }
+
+    private static func parseYouTubePlaylistVideo(_ node: JSONValue) -> YMTrack? {
+        guard let videoId = node["videoId"]?.strictString, !videoId.isEmpty else { return nil }
+        let rawTitle = node["title"]?["runs"]?.arrayValue?.compactMap { $0["text"]?.strictString }.joined()
+            ?? node["title"]?["simpleText"]?.strictString
+            ?? ""
+        guard !rawTitle.isEmpty,
+              !rawTitle.lowercased().contains("[deleted video]"),
+              !rawTitle.lowercased().contains("[private video]") else {
+            return nil
+        }
+        let rawChannel = node["shortBylineText"]?["runs"]?.arrayValue?.first?["text"]?.strictString ?? "YouTube"
+        let lengthSecStr = node["lengthSeconds"]?.strictString
+        let durationMs: Int64? = {
+            if let s = lengthSecStr, let sec = Int64(s), sec > 0 { return sec * 1000 }
+            let text = node["lengthText"]?["simpleText"]?.strictString ?? ""
+            return parseDurationStringToMs(text)
+        }()
+
+        let cleaned = normalizeExternalMetadata(rawTitle: rawTitle, rawArtist: rawChannel)
+        let thumbSmall = "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg"
+        let thumbLarge = "https://i.ytimg.com/vi/\(videoId)/maxresdefault.jpg"
+
+        return YMTrack(
+            id: "yt:\(videoId)",
+            title: cleaned.title,
+            artists: [YMArtist(id: "ext_yt:\(cleaned.artist.lowercased())", name: cleaned.artist, coverURL: nil)],
+            albumId: nil,
+            albumTitle: "YouTube",
+            coverURL: thumbSmall,
+            coverURLLarge: thumbLarge,
+            durationMs: durationMs,
+            available: true
+        )
     }
 
     /// Strict artist-scoped search across SoundCloud (profile + track search) and YouTube.
@@ -1385,86 +1830,102 @@ actor ExternalAudioService {
         videoId: String,
         preferDirectAudio: Bool = false
     ) async throws -> YMStreamInfo {
-        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
-            throw YMAPIError.invalidURL
+        let androidUA = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
+        let iosUA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_0 like Mac OS X)"
+
+        // 1. Prefer ANDROID direct adaptive audio/mp4 (avoids AVPlayer HLS failures & 403s)
+        if let android = await fetchYouTubePlayerFormats(
+            videoId: videoId,
+            clientName: "ANDROID",
+            clientVersion: "20.10.38",
+            extraClientFields: ["androidSdkVersion": 34],
+            userAgent: androidUA
+        ) {
+            if let audioURL = android.directAudioURL {
+                return YMStreamInfo(
+                    trackId: trackId,
+                    url: audioURL,
+                    codec: "aac",
+                    bitrate: 128,
+                    source: "YouTube",
+                    isCensorReplaced: false,
+                    httpHeaders: ["User-Agent": androidUA]
+                )
+            }
+            if !preferDirectAudio, let hlsURL = android.hlsURL {
+                return YMStreamInfo(
+                    trackId: trackId,
+                    url: hlsURL,
+                    codec: "aac",
+                    bitrate: 128,
+                    source: "YouTube",
+                    isCensorReplaced: false,
+                    httpHeaders: ["User-Agent": androidUA]
+                )
+            }
         }
-        let payload: [String: Any] = [
-            "context": [
-                "client": [
-                    "clientName": "IOS",
-                    "clientVersion": "20.10.4",
-                    "deviceMake": "Apple",
-                    "deviceModel": "iPhone16,2",
-                    "osName": "iPhone",
-                    "osVersion": "18.3.0.22D63",
-                    "hl": "ru",
-                    "gl": "RU"
-                ]
+
+        // 2. Fallback to IOS client (direct adaptive audio/mp4 first, then HLS)
+        if let ios = await fetchYouTubePlayerFormats(
+            videoId: videoId,
+            clientName: "IOS",
+            clientVersion: "20.10.4",
+            extraClientFields: [
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.3.0.22D63"
             ],
-            "videoId": videoId,
-            "contentCheckOk": true,
-            "racyCheckOk": true
-        ]
-        guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
-            throw YMAPIError.invalidURL
-        }
-
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.httpBody = body
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
-
-        let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let root = try? JSONDecoder().decode(JSONValue.self, from: data) else {
-            throw YMAPIError.network("YouTube не ответил")
-        }
-
-        if !preferDirectAudio,
-           let hlsStr = root["streamingData"]?["hlsManifestUrl"]?.strictString,
-           let hlsURL = URL(string: hlsStr) {
-            return YMStreamInfo(
-                trackId: trackId,
-                url: hlsURL,
-                codec: "aac",
-                bitrate: 128,
-                source: "YouTube",
-                isCensorReplaced: false
-            )
-        }
-
-        let adaptive = root["streamingData"]?["adaptiveFormats"]?.arrayValue ?? []
-        var bestAudio: (url: URL, bitrate: Int64)?
-        for item in adaptive {
-            let mime = item["mimeType"]?.strictString ?? ""
-            guard mime.contains("audio/mp4"),
-                  let rawURL = item["url"]?.strictString,
-                  !rawURL.contains(".m3u8"),
-                  let parsedURL = URL(string: rawURL) else {
-                continue
+            userAgent: iosUA
+        ) {
+            if let audioURL = ios.directAudioURL {
+                return YMStreamInfo(
+                    trackId: trackId,
+                    url: audioURL,
+                    codec: "aac",
+                    bitrate: 128,
+                    source: "YouTube",
+                    isCensorReplaced: false,
+                    httpHeaders: ["User-Agent": iosUA]
+                )
             }
-            let br = item["bitrate"]?.intValue ?? 0
-            if bestAudio == nil || br > (bestAudio?.bitrate ?? 0) {
-                bestAudio = (parsedURL, br)
+            if !preferDirectAudio, let hlsURL = ios.hlsURL {
+                return YMStreamInfo(
+                    trackId: trackId,
+                    url: hlsURL,
+                    codec: "aac",
+                    bitrate: 128,
+                    source: "YouTube",
+                    isCensorReplaced: false,
+                    httpHeaders: ["User-Agent": iosUA]
+                )
             }
         }
 
-        if let bestAudio {
-            return YMStreamInfo(
-                trackId: trackId,
-                url: bestAudio.url,
-                codec: "aac",
-                bitrate: bestAudio.bitrate / 1000,
-                source: "YouTube",
-                isCensorReplaced: false
-            )
+        // 3. Last resort: TVHTML5 embedded client (often works on age-restricted / regional tracks)
+        if let tv = await fetchYouTubePlayerFormats(
+            videoId: videoId,
+            clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            clientVersion: "2.0",
+            extraClientFields: [:],
+            userAgent: Self.desktopUA
+        ) {
+            if let audioURL = tv.directAudioURL {
+                return YMStreamInfo(
+                    trackId: trackId,
+                    url: audioURL,
+                    codec: "aac",
+                    bitrate: 128,
+                    source: "YouTube",
+                    isCensorReplaced: false,
+                    httpHeaders: ["User-Agent": Self.desktopUA]
+                )
+            }
         }
 
         if preferDirectAudio {
-            throw YMAPIError.network("Этот трек YouTube доступен только в потоке и не поддерживается для офлайн-загрузки")
+            throw YMAPIError.network("Этот трек YouTube сейчас недоступен для загрузки")
         }
-
-        throw YMAPIError.emptyResult("Не удалось получить аудиопоток YouTube (возможно, нужен VPN)")
+        throw YMAPIError.emptyResult("Не удалось получить аудиопоток YouTube (попробуй включить VPN)")
     }
 }

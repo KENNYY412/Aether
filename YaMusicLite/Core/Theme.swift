@@ -40,6 +40,32 @@ enum Theme {
         UINavigationBar.appearance().compactAppearance = navAppearance
         UINavigationBar.appearance().tintColor = UIColor.white
     }
+
+    private static let prodTagRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(?i)(\s*[\(\[]\s*prod\.?[^\)\]]*[\)\]]|\s+prod\.?\s+by\s+.+|\s+prod\.\s+.+)"#
+    )
+
+    /// Returns a styled AttributedString where "(prod. ...)" / "[prod. ...]" / "prod. by ..." suffixes
+    /// are rendered in a subtler muted color compared to the main track title.
+    static func styledTrackTitle(
+        _ title: String,
+        primary: Color = Theme.foreground,
+        muted: Color = Theme.foregroundFaint
+    ) -> AttributedString {
+        var attributed = AttributedString(title)
+        attributed.foregroundColor = primary
+        guard let regex = prodTagRegex else { return attributed }
+
+        let nsRange = NSRange(title.startIndex..., in: title)
+        let matches = regex.matches(in: title, range: nsRange)
+        for match in matches {
+            if let swiftRange = Range(match.range, in: title),
+               let attrRange = Range(swiftRange, in: attributed) {
+                attributed[attrRange].foregroundColor = muted
+            }
+        }
+        return attributed
+    }
 }
 
 extension Color {

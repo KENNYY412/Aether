@@ -45,6 +45,14 @@ struct SearchView: View {
         }
     }
 
+    private var visibleExternalPlaylists: [YMExternalPlaylist] {
+        switch externalFilter {
+        case .all: return externalBundle.allPlaylists
+        case .soundcloud: return externalBundle.soundcloudPlaylists
+        case .youtube: return externalBundle.youtubePlaylists
+        }
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
@@ -216,6 +224,8 @@ struct SearchView: View {
                     StatsView(path: $path)
                 case .playlist(let playlist):
                     PlaylistDetailView(playlist: playlist, path: $path)
+                case .externalPlaylist(let playlist):
+                    ExternalPlaylistDetailView(playlist: playlist, path: $path)
                 case .album(let id, let title):
                     AlbumDetailView(albumId: id, initialTitle: title, path: $path)
                 case .artist(let id, let name):
@@ -309,9 +319,9 @@ struct SearchView: View {
                     let isSelected = externalFilter == item
                     let count: Int = {
                         switch item {
-                        case .all: return externalBundle.all.count
-                        case .soundcloud: return externalBundle.soundcloud.count
-                        case .youtube: return externalBundle.youtube.count
+                        case .all: return externalBundle.all.count + externalBundle.allPlaylists.count
+                        case .soundcloud: return externalBundle.soundcloud.count + externalBundle.soundcloudPlaylists.count
+                        case .youtube: return externalBundle.youtube.count + externalBundle.youtubePlaylists.count
                         }
                     }()
                     Button {
@@ -456,7 +466,7 @@ struct SearchView: View {
 
     @ViewBuilder
     private var externalResultsContent: some View {
-        if visibleExternalTracks.isEmpty {
+        if visibleExternalTracks.isEmpty && visibleExternalPlaylists.isEmpty {
             VStack(spacing: 10) {
                 Image(systemName: "waveform.slash")
                     .font(.largeTitle)
@@ -473,17 +483,70 @@ struct SearchView: View {
             .frame(maxWidth: .infinity)
             .padding(.top, 52)
         } else {
-            LazyVStack(spacing: 2) {
-                ForEach(Array(visibleExternalTracks.enumerated()), id: \.offset) { idx, track in
-                    TrackRowView(
-                        track: track,
-                        onTap: {
-                            Task { await player.play(tracks: visibleExternalTracks, startIndex: idx) }
-                        },
-                        onOpenArtist: { artist in
-                            path.append(AppRoute.artist(artist.id, artist.name))
+            if !visibleExternalPlaylists.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionHeaderView(title: "Плейлисты")
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(visibleExternalPlaylists) { pl in
+                                let isYT = pl.id.hasPrefix("yt_pl:")
+                                let badgeColor = isYT ? Color(hex: 0xFF5A5F) : Color(hex: 0xFF7A29)
+                                Button {
+                                    path.append(AppRoute.externalPlaylist(pl))
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ZStack(alignment: .topLeading) {
+                                            CachedAsyncImage(urlString: pl.coverURL, cornerRadius: 12, placeholderIcon: "music.note.list")
+                                                .frame(width: 132, height: 132)
+
+                                            Text(pl.source)
+                                                .font(.system(size: 9, weight: .bold))
+                                                .foregroundStyle(Color.white)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 3)
+                                                .background(badgeColor.opacity(0.9))
+                                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                                .padding(6)
+                                        }
+
+                                        Text(pl.title)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(Theme.foreground)
+                                            .lineLimit(1)
+                                            .frame(width: 132, alignment: .leading)
+
+                                        Text("\(pl.trackCount) \(YMTimeFormat.plural(pl.trackCount, one: "трек", few: "трека", many: "треков")) · \(pl.author)")
+                                            .font(.caption2)
+                                            .foregroundStyle(Theme.foregroundDim)
+                                            .lineLimit(1)
+                                            .frame(width: 132, alignment: .leading)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
-                    )
+                    }
+                }
+            }
+
+            if !visibleExternalTracks.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !visibleExternalPlaylists.isEmpty {
+                        SectionHeaderView(title: "Треки")
+                    }
+                    LazyVStack(spacing: 2) {
+                        ForEach(Array(visibleExternalTracks.enumerated()), id: \.offset) { idx, track in
+                            TrackRowView(
+                                track: track,
+                                onTap: {
+                                    Task { await player.play(tracks: visibleExternalTracks, startIndex: idx) }
+                                },
+                                onOpenArtist: { artist in
+                                    path.append(AppRoute.artist(artist.id, artist.name))
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }

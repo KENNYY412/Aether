@@ -86,6 +86,7 @@ final class AudioPlayerService: ObservableObject {
     var currentWaveBatchId: String? { waveBatchId }
     private var isExtendingWave = false
     private var waveGeneration: UInt64 = 0
+    private var externalFallbackAttemptedTrackId: String? = nil
     private var waveHistoryOrder: [String] = []
     private var waveHistorySet: Set<String> = []
     private var waveNeedsRefreshOnResume = false
@@ -418,6 +419,47 @@ final class AudioPlayerService: ObservableObject {
                                 startAt: self?.progress.currentTime ?? 0
                             )
                         }
+                    } else if track.isExternal && self.externalFallbackAttemptedTrackId != track.id {
+                        // External stream (YouTube/SC) failed to open directly -> assemble to local temp file and retry once!
+                        self.externalFallbackAttemptedTrackId = track.id
+                        self.errorMessage = nil
+                        self.isLoadingTrack = true
+                        let resumeAt = self.progress.currentTime
+                        Task { [weak self] in
+                            guard let self else { return }
+                            await ExternalAudioService.shared.invalidateCache(for: track.id)
+                            do {
+                                let downloaded = try await ExternalAudioService.shared.downloadExternalAudio(for: track)
+                                let tmpDir = FileManager.default.temporaryDirectory
+                                let ext = downloaded.ext.isEmpty ? "m4a" : downloaded.ext
+                                let safeId = track.id.replacingOccurrences(of: ":", with: "_")
+                                let tmpFile = tmpDir.appendingPathComponent("aether_ext_\(safeId).\(ext)")
+                                try downloaded.data.write(to: tmpFile, options: .atomic)
+                                guard self.loadGeneration == generation else { return }
+                                let fallbackInfo = YMStreamInfo(
+                                    trackId: track.id,
+                                    url: tmpFile,
+                                    codec: downloaded.codec,
+                                    bitrate: 128,
+                                    source: track.id.hasPrefix("yt:") ? "YouTube" : "SoundCloud",
+                                    isCensorReplaced: false
+                                )
+                                let item = AVPlayerItem(asset: AVURLAsset(url: tmpFile))
+                                item.audioTimePitchAlgorithm = .timeDomain
+                                self.startPreparedItem(item, info: fallbackInfo, track: track, generation: generation, autoplay: autoplay, useCrossfade: false)
+                                if resumeAt > 0 {
+                                    self.pendingSeekTime = resumeAt
+                                }
+                            } catch {
+                                guard self.loadGeneration == generation else { return }
+                                self.isPlaying = false
+                                self.isLoadingTrack = false
+                                self.errorMessage = track.id.hasPrefix("yt:")
+                                    ? "Не удалось открыть трек YouTube (попробуй включить VPN или выбери версию SoundCloud)"
+                                    : "Не удалось открыть трек SoundCloud"
+                                self.updateNowPlayingInfo()
+                            }
+                        }
                     } else {
                         Task { [weak self] in
                             if track.isExternal {
@@ -428,7 +470,14 @@ final class AudioPlayerService: ObservableObject {
                         }
                         self.isPlaying = false
                         self.isLoadingTrack = false
-                        let desc = item.error?.localizedDescription ?? "Не удалось воспроизвести трек"
+                        let desc: String
+                        if track.isExternal {
+                            desc = track.id.hasPrefix("yt:")
+                                ? "Не удалось открыть трек YouTube (попробуй включить VPN)"
+                                : "Не удалось открыть трек SoundCloud"
+                        } else {
+                            desc = item.error?.localizedDescription ?? "Не удалось воспроизвести трек"
+                        }
                         self.errorMessage = desc
                         self.updateNowPlayingInfo()
                     }
@@ -532,6 +581,7 @@ final class AudioPlayerService: ObservableObject {
         loadGeneration &+= 1
         waveGeneration &+= 1
         let waveGen = loadGeneration
+        let myWaveGen = waveGeneration
 
         let prevStationId = stationId
         let prevStationName = stationName
@@ -543,7 +593,7 @@ final class AudioPlayerService: ObservableObject {
         isLoadingTrack = true
         waveNeedsRefreshOnResume = false
         defer {
-            if waveGen == loadGeneration {
+            if myWaveGen == waveGeneration {
                 isStartingWave = false
             }
         }
@@ -614,6 +664,7 @@ final class AudioPlayerService: ObservableObject {
 
             // Only commit wave state AFTER network succeeded so failures never corrupt an active playlist!
             isWave = true
+            isStartingWave = false
             stationId = station
             stationName = name
             waveSessionId = sessionId
@@ -1172,10 +1223,16 @@ final class AudioPlayerService: ObservableObject {
         // 0. External tracks (SoundCloud / YouTube) bypass Yandex auth/censor/AI filter
         if track.isExternal {
             isCensorAvailableForCurrent = false
+            externalFallbackAttemptedTrackId = nil
             do {
                 let extInfo = try await ExternalAudioService.shared.resolveStream(for: track)
                 guard gen == loadGeneration else { return }
-                let asset = AVURLAsset(url: extInfo.url)
+                let asset: AVURLAsset
+                if !extInfo.httpHeaders.isEmpty {
+                    asset = AVURLAsset(url: extInfo.url, options: ["AVURLAssetHTTPHeaderFieldsKey": extInfo.httpHeaders])
+                } else {
+                    asset = AVURLAsset(url: extInfo.url)
+                }
                 let item = AVPlayerItem(asset: asset)
                 item.audioTimePitchAlgorithm = .timeDomain
                 startPreparedItem(item, info: extInfo, track: track, generation: gen, autoplay: autoplay, useCrossfade: useCrossfade)

@@ -56,13 +56,14 @@ struct TrackRowView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
-                    Text(track.title)
+                    let primaryTitleColor = isCurrent
+                        ? settings.accentColor
+                        : (track.available ? Theme.foreground : Theme.foregroundFaint)
+                    let mutedTitleColor = isCurrent
+                        ? settings.accentColor.opacity(0.6)
+                        : Theme.foregroundFaint
+                    Text(Theme.styledTrackTitle(track.title, primary: primaryTitleColor, muted: mutedTitleColor))
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(
-                            isCurrent
-                                ? settings.accentColor
-                                : (track.available ? Theme.foreground : Theme.foregroundFaint)
-                        )
                         .lineLimit(1)
 
                     if appState.isDownloading(track) {
@@ -121,27 +122,29 @@ struct TrackRowView: View {
 
             Spacer(minLength: 4)
 
-            Button {
-                Task { await appState.toggleLike(track) }
-            } label: {
-                Image(systemName: appState.isLiked(track) ? "heart.fill" : "heart")
-                    .font(.system(size: 15))
-                    .foregroundStyle(appState.isLiked(track) ? settings.accentColor : Theme.foregroundFaint)
-                    .frame(width: 36, height: 40)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
             Menu {
                 trackMenuItems
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Theme.foregroundFaint)
-                    .frame(width: 36, height: 40)
+                    .frame(width: 34, height: 38)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+
+            Button {
+                Task { await appState.toggleLike(track) }
+            } label: {
+                Image(systemName: appState.isLiked(track) ? "heart.fill" : "heart")
+                    .font(.system(size: 15))
+                    .foregroundStyle(appState.isLiked(track) ? settings.accentColor : Theme.foregroundFaint)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 4)
+            .padding(.trailing, 2)
         }
         .padding(.vertical, 7)
         .padding(.horizontal, 4)
@@ -270,6 +273,14 @@ struct TrackRowView: View {
         if let shareURL {
             ShareLink(item: shareURL) {
                 Label("Поделиться", systemImage: "square.and.arrow.up")
+            }
+        }
+
+        if !track.isExternal && !appState.hasUncensoredVersion(track) {
+            Button {
+                Task { await appState.reportCensoredTrack(track) }
+            } label: {
+                Label("Сообщить о цензуре", systemImage: "exclamationmark.bubble")
             }
         }
 

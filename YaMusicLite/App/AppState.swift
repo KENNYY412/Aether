@@ -28,6 +28,7 @@ enum AppRoute: Hashable {
     case likedArtists
     case stats
     case playlist(YMPlaylist)
+    case externalPlaylist(YMExternalPlaylist)
     case album(String, String?)
     case artist(String, String?)
     case artistTracks(String, String)
@@ -282,6 +283,24 @@ final class AppState: ObservableObject {
     func hasUncensoredVersion(_ track: YMTrack) -> Bool {
         guard settings.censorBypassEnabled else { return false }
         return censorBypassTrackIDs.contains(track.baseId) || censorBypassTrackIDs.contains(track.id)
+    }
+
+    func reportCensoredTrack(_ track: YMTrack) async {
+        guard !track.isExternal else { return }
+        if censorBypassTrackIDs.contains(track.baseId) || censorBypassTrackIDs.contains(track.id) {
+            showToast("Этот трек уже есть в базе обхода цензуры")
+            return
+        }
+        let outcome = await CensorBypassService.shared.reportCensoredTrack(trackId: track.id)
+        switch outcome {
+        case .sent:
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            showToast("Спасибо! Трек отправлен в базу FckCensor")
+        case .alreadyReported:
+            showToast("Ты уже сообщал о цензуре в этом треке")
+        case .failed:
+            showToast("Не удалось отправить заявку, проверь интернет")
+        }
     }
 
     func refreshHome() async {

@@ -235,9 +235,8 @@ struct FullPlayerView: View {
             // Track Title + Artist + Like / Dislike
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(track.title)
+                    Text(Theme.styledTrackTitle(track.title, primary: Color.white, muted: Color.white.opacity(0.45)))
                         .font(.title3.bold())
-                        .foregroundStyle(Color.white)
                         .lineLimit(2)
 
                     if track.artists.count > 1 {
@@ -658,6 +657,12 @@ struct FullPlayerView: View {
                             systemImage: "arrow.triangle.2.circlepath"
                         )
                     }
+                } else if !track.isExternal && !appState.hasUncensoredVersion(track) {
+                    Button {
+                        Task { await appState.reportCensoredTrack(track) }
+                    } label: {
+                        Label("Сообщить о цензуре", systemImage: "exclamationmark.bubble")
+                    }
                 }
 
                 Button {
@@ -920,8 +925,8 @@ private struct InlineMiniLyricsCard: View {
 
     var body: some View {
         Button(action: onTap) {
-            VStack(spacing: 8) {
-                if let lyrics = inlineLyrics, !lyrics.lines.isEmpty {
+            if let lyrics = inlineLyrics, lyrics.synced, !lyrics.lines.isEmpty {
+                VStack(spacing: 8) {
                     let focusIdx = activeLyricIndex ?? 0
                     let prevLine = focusIdx > 0 ? lyrics.lines[focusIdx - 1].text : nil
                     let curLine = lyrics.lines[min(focusIdx, lyrics.lines.count - 1)].text
@@ -947,25 +952,34 @@ private struct InlineMiniLyricsCard: View {
                             .foregroundStyle(Color.white.opacity(0.4))
                             .lineLimit(1)
                     }
-                } else {
-                    HStack(spacing: 8) {
-                        Image(systemName: "quote.bubble")
-                        Text("Открыть текст песни и Genius")
-                            .font(.subheadline.weight(.medium))
-                    }
-                    .foregroundStyle(Color.white.opacity(0.7))
-                    .padding(.vertical, 8)
                 }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 20)
+                .padding(.horizontal, 18)
+                .background(Color.white.opacity(0.07))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(Color.white.opacity(0.11), lineWidth: 0.8)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "quote.bubble")
+                        .font(.subheadline)
+                    Text("Показать текст")
+                        .font(.subheadline.weight(.medium))
+                }
+                .foregroundStyle(Color.white.opacity(0.78))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .padding(.horizontal, 16)
+                .background(Color.white.opacity(0.07))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(Color.white.opacity(0.11), lineWidth: 0.8)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 20)
-            .padding(.horizontal, 18)
-            .background(Color.white.opacity(0.07))
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(Color.white.opacity(0.11), lineWidth: 0.8)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(.plain)
     }

@@ -327,6 +327,8 @@ struct LibraryView: View {
                     StatsView(path: $path)
                 case .playlist(let playlist):
                     PlaylistDetailView(playlist: playlist, path: $path)
+                case .externalPlaylist(let playlist):
+                    ExternalPlaylistDetailView(playlist: playlist, path: $path)
                 case .album(let id, let title):
                     AlbumDetailView(albumId: id, initialTitle: title, path: $path)
                 case .artist(let id, let name):

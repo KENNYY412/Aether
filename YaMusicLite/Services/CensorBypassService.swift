@@ -1,5 +1,11 @@
 import Foundation
 
+enum CensorReportResult: Sendable {
+    case sent
+    case alreadyReported
+    case failed
+}
+
 /// Port of mashiro's FckCensorData replacement map (desktop/src/lib/censor.ts).
 actor CensorBypassService {
     static let shared = CensorBypassService()
@@ -8,6 +14,8 @@ actor CensorBypassService {
         "https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/list.json",
         "https://raw.githubusercontent.com/Hazzz895/FckCensorData/main/list.json"
     ]
+    private static let reportEndpointURL = URL(string: "https://pzomqvgckpgkshxhpite.supabase.co/rest/v1/reported_tracks")!
+    private static let reportAnonKey = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB6b21xdmdja3Bna3NoeGhwaXRlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzUwNTgzNDEsImV4cCI6MjA5MDYzNDM0MX0.ggCxM-ver3gDWUBWyhSBfy3n7rpdW8jtlxRQVCXkhNg"
     private static let cacheTTL: TimeInterval = 60 * 60 * 24
     private static let retryCooldown: TimeInterval = 45
 
@@ -21,11 +29,53 @@ actor CensorBypassService {
     private var lastFailedAttempt: Date?
     private let cacheFileURL: URL
     private let preferOriginalKey = "ym_censor_prefer_original_ids"
+    private let reportedTrackIDsKey = "aether_reported_censor_ids_v1"
 
     private init() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         self.cacheFileURL = caches.appendingPathComponent("fck_censor_map.json")
+    }
+
+    /// Sends a censorship report directly to the official FckCensor moderation queue (Hazzz895/FckCensorData).
+    func reportCensoredTrack(trackId: String) async -> CensorReportResult {
+        let baseId = trackId.split(separator: ":").first.map(String.init) ?? trackId
+        guard let numericId = Int64(baseId), numericId > 0 else {
+            return .failed
+        }
+
+        var reported = Set(UserDefaults.standard.stringArray(forKey: reportedTrackIDsKey) ?? [])
+        if reported.contains(baseId) {
+            return .alreadyReported
+        }
+
+        let payload: [String: Any] = [
+            "track_id": numericId,
+            "type": "track",
+            "replaced": false
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
+            return .failed
+        }
+
+        var req = URLRequest(url: Self.reportEndpointURL)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 12
+        req.httpBody = body
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(Self.reportAnonKey, forHTTPHeaderField: "apikey")
+        req.setValue("Bearer \(Self.reportAnonKey)", forHTTPHeaderField: "Authorization")
+        req.setValue("Aether/1.0", forHTTPHeaderField: "User-Agent")
+
+        guard let (_, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return .failed
+        }
+
+        reported.insert(baseId)
+        UserDefaults.standard.set(Array(reported), forKey: reportedTrackIDsKey)
+        return .sent
     }
 
     func prefersOriginal(for trackId: String) -> Bool {
