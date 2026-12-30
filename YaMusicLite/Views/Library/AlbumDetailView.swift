@@ -165,9 +165,7 @@ struct AlbumDetailView: View {
                             }
 
                             Button {
-                                for track in detail.tracks {
-                                    player.addToQueue(track)
-                                }
+                                player.addToQueue(tracks: detail.tracks)
                                 appState.showToast("Альбом добавлен в очередь")
                             } label: {
                                 Label("Добавить в очередь", systemImage: "text.append")

@@ -125,9 +125,10 @@ struct TrackRowView: View {
                 Task { await appState.toggleLike(track) }
             } label: {
                 Image(systemName: appState.isLiked(track) ? "heart.fill" : "heart")
-                    .font(.system(size: 14))
+                    .font(.system(size: 15))
                     .foregroundStyle(appState.isLiked(track) ? settings.accentColor : Theme.foregroundFaint)
-                    .frame(width: 28, height: 32)
+                    .frame(width: 36, height: 40)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
@@ -135,9 +136,9 @@ struct TrackRowView: View {
                 trackMenuItems
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Theme.foregroundFaint)
-                    .frame(width: 28, height: 32)
+                    .frame(width: 36, height: 40)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

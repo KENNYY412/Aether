@@ -158,32 +158,42 @@ final class AppState: ObservableObject {
     // MARK: - Auth Lifecycle
 
     func bootstrap() async {
-        isCheckingSession = true
-        defer { isCheckingSession = false }
-
         guard let token = KeychainStore.load(.yandexOAuthToken), !token.isEmpty else {
             isAuthenticated = false
+            isCheckingSession = false
             return
         }
 
         await api.updateToken(token)
+
+        // If we already have a cached profile & offline library on disk, open UI immediately (zero dead-Wi-Fi stall!)
+        if profile != nil {
+            isAuthenticated = true
+            isCheckingSession = false
+        } else {
+            isCheckingSession = true
+        }
+
         do {
             let userProfile = try await api.accountStatus()
             profile = userProfile
             PersistenceStore.saveProfile(userProfile)
             isAuthenticated = true
+            isCheckingSession = false
             authError = nil
             await loadInitialData()
         } catch YMAPIError.unauthorized {
             KeychainStore.delete(.yandexOAuthToken)
             PersistenceStore.clearProfile()
             isAuthenticated = false
-            authError = "Сессия истекла. Войдите снова."
+            isCheckingSession = false
+            authError = "Сессия истекла. Войди снова."
         } catch {
-            // Keep token if offline so user doesn't lose login on bad network.
+            // Keep token & offline cache if offline so user doesn't lose login on bad network.
             isAuthenticated = true
+            isCheckingSession = false
             await loadCensorBypassList()
-            showToast("Офлайн-режим: \(error.localizedDescription)")
+            showToast("Офлайн-режим")
         }
     }
 
@@ -216,7 +226,7 @@ final class AppState: ObservableObject {
     }
 
     func logout() async {
-        player.stopAndClear()
+        player.stopAndClear(clearUserHistory: true)
         likedBackfillTask?.cancel()
         likedBackfillProgress = nil
         batchDownloadTask?.cancel()
@@ -787,12 +797,12 @@ final class AppState: ObservableObject {
         do {
             try await api.setLike(uid: uid, trackId: idKey, dislike: false, remove: currentlyLiked)
             PersistenceStore.saveLikedTracksCache(likedTracks.filter { !$0.isExternal })
-            if !currentlyLiked && player.isWave {
+            if !currentlyLiked && player.isWave && player.currentTrack?.id == track.id {
                 await api.sendWaveFeedback(
                     station: player.stationId,
                     sessionId: player.currentWaveSessionId,
                     type: "like",
-                    trackId: track.id,
+                    trackId: player.wireTrackId(for: track),
                     batchId: player.currentWaveBatchId
                 )
             }
@@ -837,19 +847,20 @@ final class AppState: ObservableObject {
         do {
             try await api.setLike(uid: uid, trackId: idKey, dislike: true, remove: currentlyDisliked)
             PersistenceStore.saveLikedTracksCache(likedTracks.filter { !$0.isExternal })
+            player.refreshRemoteLikeState()
             if !currentlyDisliked {
-                if player.isWave {
+                if player.isWave && player.currentTrack?.id == track.id {
                     await api.sendWaveFeedback(
                         station: player.stationId,
                         sessionId: player.currentWaveSessionId,
                         type: "dislike",
-                        trackId: track.id,
+                        trackId: player.wireTrackId(for: track),
                         batchId: player.currentWaveBatchId
                     )
                 }
                 showToast("Трек добавлен в дизлайки")
                 if skipIfCurrent && player.currentTrack?.id == track.id {
-                    await player.next(autoFinished: false)
+                    await player.next(autoFinished: false, skipWaveFeedback: true)
                 }
             }
         } catch {

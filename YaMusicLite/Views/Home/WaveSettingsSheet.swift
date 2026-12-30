@@ -72,6 +72,10 @@ struct WaveSettingsSheet: View {
             .background(Theme.background.ignoresSafeArea())
             .navigationTitle("Настройка волны")
             .navigationBarTitleDisplayMode(.inline)
+            .overlay(alignment: .top) {
+                ToastOverlayView(message: appState.toastMessage)
+                    .animation(.easeInOut(duration: 0.22), value: appState.toastMessage)
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть") { dismiss() }

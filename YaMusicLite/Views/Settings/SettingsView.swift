@@ -384,6 +384,7 @@ struct SettingsView: View {
                 Button("Скачать все") {
                     let missing = appState.likedTracks.filter { ($0.available || $0.isExternal) && !appState.isDownloaded($0) }
                     appState.startBatchDownload(missing, label: "Мне нравится")
+                    appState.showToast("Загрузка \(missing.count) \(YMTimeFormat.plural(missing.count, one: "трек", few: "трека", many: "треков")) запущена")
                 }
             } message: {
                 let missingCount = appState.likedTracks.filter { ($0.available || $0.isExternal) && !appState.isDownloaded($0) }.count

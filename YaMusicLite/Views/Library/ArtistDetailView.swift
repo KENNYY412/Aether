@@ -173,9 +173,7 @@ struct ArtistDetailView: View {
                     Menu {
                         if !detail.popularTracks.isEmpty {
                             Button {
-                                for track in detail.popularTracks {
-                                    player.addToQueue(track)
-                                }
+                                player.addToQueue(tracks: detail.popularTracks)
                                 appState.showToast("Популярные треки добавлены в очередь")
                             } label: {
                                 Label("Популярное в очередь", systemImage: "text.append")
@@ -486,7 +484,9 @@ struct ArtistDetailView: View {
                         .foregroundStyle(Theme.foreground)
                         .lineLimit(2)
 
-                    Text(externalTracks.isEmpty ? "Профиль вне каталога Яндекса" : "Найдено \(externalTracks.count) треков")
+                    Text(externalTracks.isEmpty
+                         ? "Профиль вне каталога Яндекса"
+                         : "Найдено \(externalTracks.count) \(YMTimeFormat.plural(externalTracks.count, one: "трек", few: "трека", many: "треков"))")
                         .font(.caption)
                         .foregroundStyle(Theme.foregroundDim)
                 }

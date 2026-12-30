@@ -208,7 +208,7 @@ struct FullPlayerView: View {
                         showCoverViewer = true
                     }
                 }
-                .gesture(
+                .simultaneousGesture(
                     DragGesture(minimumDistance: 22)
                         .onChanged { value in
                             guard abs(value.translation.width) > abs(value.translation.height) * 1.25 else { return }
@@ -400,26 +400,23 @@ struct FullPlayerView: View {
 
             Spacer(minLength: 10)
 
-            // Native AirPlay / Audio output picker (entire pill is clickable!) + subtle scroll-up hint pill
+            // Native AirPlay / Audio output picker (entire pill forwards hitTest to AVRoutePickerView's button)
             VStack(spacing: 10) {
-                ZStack {
-                    HStack(spacing: 7) {
-                        Image(systemName: "airplayaudio")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.78))
-                        Text("Вывод звука")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Color.white.opacity(0.72))
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(Color.white.opacity(0.08))
-                    .clipShape(Capsule())
-                    .allowsHitTesting(false)
-
+                HStack(spacing: 7) {
+                    Image(systemName: "airplayaudio")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.78))
+                    Text("Вывод звука")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.72))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(Color.white.opacity(0.08))
+                .clipShape(Capsule())
+                .overlay {
                     AirPlayRoutePickerView(activeTintColor: UIColor(settings.accentColor))
-                        .frame(width: 140, height: 32)
-                        .opacity(0.02)
+                        .opacity(0.015)
                 }
 
                 Capsule()
@@ -994,12 +991,22 @@ private struct InlineMiniLyricsCard: View {
     }
 }
 
+private final class FullHitRoutePickerView: AVRoutePickerView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard bounds.contains(point), !isHidden, isUserInteractionEnabled else { return nil }
+        if let button = subviews.first(where: { $0 is UIButton }) {
+            return button
+        }
+        return super.hitTest(point, with: event)
+    }
+}
+
 private struct AirPlayRoutePickerView: UIViewRepresentable {
     let activeTintColor: UIColor
 
     func makeUIView(context: Context) -> AVRoutePickerView {
-        let picker = AVRoutePickerView()
-        picker.tintColor = UIColor.white.withAlphaComponent(0.78)
+        let picker = FullHitRoutePickerView()
+        picker.tintColor = .clear
         picker.activeTintColor = activeTintColor
         picker.prioritizesVideoDevices = false
         picker.backgroundColor = .clear

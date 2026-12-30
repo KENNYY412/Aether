@@ -336,9 +336,14 @@ struct LibraryView: View {
                 }
             }
             .alert("Скачать «Мне нравится» на iPhone?", isPresented: $showDownloadAllConfirm) {
-                Button("Отмена", role: .cancel) {}
-                Button("Скачать") {
-                    appState.startBatchDownload(appState.likedTracks, label: "Мне нравится")
+                let pending = appState.likedTracks.filter { ($0.available || $0.isExternal) && !appState.isDownloaded($0) }.count
+                if pending > 0 {
+                    Button("Отмена", role: .cancel) {}
+                    Button("Скачать") {
+                        appState.startBatchDownload(appState.likedTracks, label: "Мне нравится")
+                    }
+                } else {
+                    Button("ОК", role: .cancel) {}
                 }
             } message: {
                 let pending = appState.likedTracks.filter { ($0.available || $0.isExternal) && !appState.isDownloaded($0) }.count

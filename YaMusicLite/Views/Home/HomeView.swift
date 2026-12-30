@@ -492,7 +492,8 @@ struct HomeView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(Theme.foreground)
                                     .lineLimit(1)
-                                Text("\(playlist.trackCount) треков")
+                                let c = Int(playlist.trackCount)
+                                Text("\(c) \(YMTimeFormat.plural(c, one: "трек", few: "трека", many: "треков"))")
                                     .font(.caption)
                                     .foregroundStyle(Theme.foregroundDim)
                             }

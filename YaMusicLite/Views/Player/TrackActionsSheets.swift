@@ -61,6 +61,10 @@ struct SimilarTracksSheetView: View {
             .background(Theme.background.ignoresSafeArea())
             .navigationTitle("Похожие на «\(track.title)»")
             .navigationBarTitleDisplayMode(.inline)
+            .overlay(alignment: .top) {
+                ToastOverlayView(message: appState.toastMessage)
+                    .animation(.easeInOut(duration: 0.22), value: appState.toastMessage)
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть") { dismiss() }
@@ -160,6 +164,10 @@ struct AddToPlaylistSheetView: View {
             .background(Theme.background.ignoresSafeArea())
             .navigationTitle("Добавить в плейлист")
             .navigationBarTitleDisplayMode(.inline)
+            .overlay(alignment: .top) {
+                ToastOverlayView(message: appState.toastMessage)
+                    .animation(.easeInOut(duration: 0.22), value: appState.toastMessage)
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть") { dismiss() }

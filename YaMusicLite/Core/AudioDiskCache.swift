@@ -118,10 +118,10 @@ actor AudioDiskCache {
             headerData = (try? handle.read(upToCount: 64)) ?? Data()
             try? handle.close()
         }
-        if let headerText = String(data: headerData, encoding: .utf8)?
+        let headerText = String(decoding: headerData, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased(),
-           headerText.hasPrefix("#extm3u")
+            .lowercased()
+        if headerText.hasPrefix("#extm3u")
             || headerText.hasPrefix("<!doc")
             || headerText.hasPrefix("<html")
             || headerText.hasPrefix("<?xml")

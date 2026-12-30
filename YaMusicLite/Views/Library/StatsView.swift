@@ -25,7 +25,7 @@ struct StatsView: View {
                     )
                     metricCard(
                         title: "Артистов",
-                        value: "\(stats.snapshot.artists.count)",
+                        value: "\(stats.playedArtistsCount)",
                         icon: "person.2.fill"
                     )
                 }

@@ -53,17 +53,25 @@ final class ListeningStatsStore: ObservableObject {
     }
 
     var topTracks: [TrackPlayStat] {
-        snapshot.tracks.values.sorted {
-            if $0.plays != $1.plays { return $0.plays > $1.plays }
-            return $0.totalSeconds > $1.totalSeconds
-        }
+        snapshot.tracks.values
+            .filter { $0.plays > 0 }
+            .sorted {
+                if $0.plays != $1.plays { return $0.plays > $1.plays }
+                return $0.totalSeconds > $1.totalSeconds
+            }
     }
 
     var topArtists: [ArtistPlayStat] {
-        snapshot.artists.values.sorted {
-            if $0.plays != $1.plays { return $0.plays > $1.plays }
-            return $0.totalSeconds > $1.totalSeconds
-        }
+        snapshot.artists.values
+            .filter { $0.plays > 0 }
+            .sorted {
+                if $0.plays != $1.plays { return $0.plays > $1.plays }
+                return $0.totalSeconds > $1.totalSeconds
+            }
+    }
+
+    var playedArtistsCount: Int {
+        snapshot.artists.values.filter { $0.plays > 0 }.count
     }
 
     func recordListen(track: YMTrack, listenedSeconds: Double, countAsPlay: Bool) {
