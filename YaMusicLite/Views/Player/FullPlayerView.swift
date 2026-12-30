@@ -21,6 +21,8 @@ struct FullPlayerView: View {
     @State private var showAddPlaylistSheet = false
     @State private var showTrackInfoSheet = false
     @State private var showCoverViewer = false
+    @State private var showActionsSheet = false
+    @State private var pendingSheetAfterActions: PlayerPostActionSheet? = nil
     @State private var artworkDragOffset: CGFloat = 0
 
     @State private var inlineLyrics: YMLyrics?
@@ -125,6 +127,30 @@ struct FullPlayerView: View {
             }
             .offset(y: dismissDragOffset)
             .clipShape(RoundedRectangle(cornerRadius: dismissDragOffset > 4 ? 28 : 0, style: .continuous))
+        }
+        .sheet(isPresented: $showActionsSheet, onDismiss: {
+            guard let next = pendingSheetAfterActions else { return }
+            pendingSheetAfterActions = nil
+            switch next {
+            case .lyrics: showLyricsSheet = true
+            case .similar: showSimilarSheet = true
+            case .addToPlaylist: showAddPlaylistSheet = true
+            case .trackInfo: showTrackInfoSheet = true
+            case .coverViewer: showCoverViewer = true
+            }
+        }) {
+            if let track = player.currentTrack {
+                TrackActionsSheetView(
+                    track: track,
+                    shareURL: shareURLForTrack(track),
+                    onSelectSheet: { next in
+                        pendingSheetAfterActions = next
+                    }
+                )
+                .environmentObject(appState)
+                .environmentObject(player)
+                .environmentObject(settings)
+            }
         }
         .sheet(isPresented: $showLyricsSheet) {
             if let track = player.currentTrack {
@@ -476,216 +502,18 @@ struct FullPlayerView: View {
 
             Spacer()
 
-            // "..." track action menu (cleanly hides Yandex-only items for SC/YT tracks)
-            Menu {
-                Button {
-                    Task { await appState.toggleLike(track) }
-                } label: {
-                    Label(
-                        appState.isLiked(track) ? "Убрать из любимого" : "Нравится",
-                        systemImage: appState.isLiked(track) ? "heart.slash" : "heart"
-                    )
-                }
-
-                if !track.isExternal {
-                    Button {
-                        Task {
-                            await player.startWave(
-                                station: "track:\(track.baseId)",
-                                name: "Волна по треку"
-                            )
-                            appState.showToast("Запущена волна по треку")
-                        }
-                    } label: {
-                        Label("Моя волна по треку", systemImage: "waveform")
-                    }
-
-                    if track.artists.count > 1 {
-                        Menu {
-                            ForEach(track.artists) { artist in
-                                Button {
-                                    Task {
-                                        await player.startWave(
-                                            station: "artist:\(artist.id)",
-                                            name: "Волна: \(artist.name)"
-                                        )
-                                        appState.showToast("Волна по артисту \(artist.name)")
-                                    }
-                                } label: {
-                                    Text(artist.name)
-                                }
-                            }
-                        } label: {
-                            Label("Волна по артисту", systemImage: "waveform.path")
-                        }
-                    } else if let firstArtist = track.artists.first {
-                        Button {
-                            Task {
-                                await player.startWave(
-                                    station: "artist:\(firstArtist.id)",
-                                    name: "Волна: \(firstArtist.name)"
-                                )
-                                appState.showToast("Волна по артисту \(firstArtist.name)")
-                            }
-                        } label: {
-                            Label("Волна по артисту (\(firstArtist.name))", systemImage: "waveform.path")
-                        }
-                    }
-
-                    Button {
-                        showSimilarSheet = true
-                    } label: {
-                        Label("Похожие треки", systemImage: "sparkles")
-                    }
-                }
-
-                Divider()
-
-                Button {
-                    player.playNext(track)
-                    appState.showToast("Сыграет следующим")
-                } label: {
-                    Label("Играть следующим", systemImage: "text.line.first.and.arrowtriangle.forward")
-                }
-
-                Button {
-                    player.addToQueue(track)
-                    appState.showToast("Добавлено в конец очереди")
-                } label: {
-                    Label("Добавить в конец очереди", systemImage: "text.append")
-                }
-
-                if !track.isExternal {
-                    Button {
-                        showAddPlaylistSheet = true
-                    } label: {
-                        Label("Добавить в плейлист", systemImage: "plus.rectangle.on.folder")
-                    }
-                }
-
-                Divider()
-
-                Button {
-                    Task { await appState.toggleDownload(track) }
-                } label: {
-                    let isDL = appState.isDownloaded(track)
-                    Label(
-                        isDL ? "Удалить с iPhone" : "Скачать на iPhone",
-                        systemImage: isDL ? "trash" : "arrow.down.circle"
-                    )
-                }
-
-                if let shareURL = shareURLForTrack(track) {
-                    ShareLink(item: shareURL) {
-                        Label("Поделиться", systemImage: "square.and.arrow.up")
-                    }
-                }
-
-                Button {
-                    showLyricsSheet = true
-                } label: {
-                    Label("Показать текст песни", systemImage: "quote.bubble")
-                }
-
-                if (track.coverURLLarge ?? track.coverURL) != nil {
-                    Button {
-                        showCoverViewer = true
-                    } label: {
-                        Label("Открыть обложку", systemImage: "photo")
-                    }
-                }
-
-                Menu {
-                    ForEach(SettingsStore.speedOptions, id: \.self) { speed in
-                        Button {
-                            player.applyPlaybackSpeed(speed)
-                            appState.showToast(String(format: "Скорость: %.2gx", speed))
-                        } label: {
-                            HStack {
-                                Text(String(format: "%.2gx", speed))
-                                if abs(settings.playbackSpeed - speed) < 0.01 {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    Label(String(format: "Скорость (%.2gx)", settings.playbackSpeed), systemImage: "speedometer")
-                }
-
-                Divider()
-
-                if let albumId = track.albumId {
-                    Button {
-                        appState.navigateFromPlayer(to: .album(albumId, track.albumTitle))
-                    } label: {
-                        Label("Перейти к альбому", systemImage: "square.stack")
-                    }
-                }
-
-                if track.artists.count > 1 {
-                    Menu {
-                        ForEach(track.artists) { artist in
-                            Button {
-                                appState.navigateFromPlayer(to: .artist(artist.id, artist.name))
-                            } label: {
-                                Text(artist.name)
-                            }
-                        }
-                    } label: {
-                        Label("Перейти к исполнителю", systemImage: "person.circle")
-                    }
-                } else if let firstArtist = track.artists.first {
-                    Button {
-                        appState.navigateFromPlayer(to: .artist(firstArtist.id, firstArtist.name))
-                    } label: {
-                        Label("Перейти к исполнителю", systemImage: "person.circle")
-                    }
-                }
-
-                if settings.censorBypassEnabled && player.isCensorAvailableForCurrent {
-                    Button {
-                        Task {
-                            let prefersOrig = await player.toggleCensorVersionForCurrent()
-                            appState.showToast(prefersOrig ? "Переключено на оригинал Яндекса" : "Включена версия без цензуры")
-                        }
-                    } label: {
-                        Label(
-                            player.currentStreamInfo?.isCensorReplaced == true
-                                ? "Слушать оригинал Яндекса"
-                                : "Подменить версией без цензуры",
-                            systemImage: "arrow.triangle.2.circlepath"
-                        )
-                    }
-                } else if !track.isExternal && !appState.hasUncensoredVersion(track) {
-                    Button {
-                        Task { await appState.reportCensoredTrack(track) }
-                    } label: {
-                        Label("Сообщить о цензуре", systemImage: "exclamationmark.bubble")
-                    }
-                }
-
-                Button {
-                    showTrackInfoSheet = true
-                } label: {
-                    Label("О треке", systemImage: "info.circle")
-                }
-
-                if !track.isExternal {
-                    Divider()
-
-                    Button(role: .destructive) {
-                        Task { await appState.dislikeTrack(track) }
-                    } label: {
-                        Label("Не нравится", systemImage: "hand.thumbsdown")
-                    }
-                }
+            // "..." opens a smooth native OLED bottom sheet instead of a jumpy scrollable UIMenu
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                showActionsSheet = true
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(0.9))
                     .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 18)
     }
