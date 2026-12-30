@@ -180,42 +180,63 @@ final class SettingsStore: ObservableObject {
         self.autoDownloadLikedTracks = defaults.bool(forKey: Keys.autoDownloadLikedTracks)
         self.hasCompletedOnboarding = defaults.bool(forKey: Keys.hasCompletedOnboarding)
 
-        if let kcToken = KeychainStore.load(.geniusAccessToken), !kcToken.isEmpty {
-            if defaults.string(forKey: Keys.geniusTokenBackup) != kcToken {
-                defaults.set(kcToken, forKey: Keys.geniusTokenBackup)
-            }
-            self.hasGeniusToken = true
-        } else if let backup = defaults.string(forKey: Keys.geniusTokenBackup)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !backup.isEmpty {
-            // Restore Genius token into Keychain if sideload re-signing cleared the Keychain group
-            KeychainStore.save(backup, for: .geniusAccessToken)
+        let restored = Self.loadGeniusTokenFromAnyStore(defaults: defaults)
+        if let restored, !restored.isEmpty {
+            Self.persistGeniusTokenToAllStores(restored, defaults: defaults)
             self.hasGeniusToken = true
         } else {
             self.hasGeniusToken = false
         }
     }
 
-    var geniusToken: String? {
-        if let kc = KeychainStore.load(.geniusAccessToken), !kc.isEmpty {
+    private static var geniusTokenFileURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = appSupport.appendingPathComponent("Aether", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("genius_token.txt")
+    }
+
+    private static func loadGeniusTokenFromAnyStore(defaults: UserDefaults) -> String? {
+        if let kc = KeychainStore.load(.geniusAccessToken)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !kc.isEmpty {
             return kc
         }
-        if let backup = defaults.string(forKey: Keys.geniusTokenBackup)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !backup.isEmpty {
-            KeychainStore.save(backup, for: .geniusAccessToken)
-            return backup
+        if let ud = defaults.string(forKey: Keys.geniusTokenBackup)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !ud.isEmpty {
+            return ud
+        }
+        if let fileText = try? String(contentsOf: geniusTokenFileURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !fileText.isEmpty {
+            return fileText
         }
         return nil
+    }
+
+    private static func persistGeniusTokenToAllStores(_ token: String, defaults: UserDefaults) {
+        KeychainStore.save(token, for: .geniusAccessToken)
+        defaults.set(token, forKey: Keys.geniusTokenBackup)
+        defaults.synchronize()
+        try? token.write(to: geniusTokenFileURL, atomically: true, encoding: .utf8)
+    }
+
+    var geniusToken: String? {
+        guard let token = Self.loadGeniusTokenFromAnyStore(defaults: defaults) else { return nil }
+        return token
+    }
+
+    var geniusTokenHint: String? {
+        guard let token = geniusToken, token.count >= 4 else { return nil }
+        return "••••\(token.suffix(4))"
     }
 
     func saveGeniusToken(_ raw: String) {
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.isEmpty {
-            KeychainStore.delete(.geniusAccessToken)
-            defaults.removeObject(forKey: Keys.geniusTokenBackup)
-            hasGeniusToken = false
+            clearGeniusToken()
         } else {
-            KeychainStore.save(cleaned, for: .geniusAccessToken)
-            defaults.set(cleaned, forKey: Keys.geniusTokenBackup)
+            Self.persistGeniusTokenToAllStores(cleaned, defaults: defaults)
             hasGeniusToken = true
         }
     }
@@ -223,6 +244,7 @@ final class SettingsStore: ObservableObject {
     func clearGeniusToken() {
         KeychainStore.delete(.geniusAccessToken)
         defaults.removeObject(forKey: Keys.geniusTokenBackup)
+        try? FileManager.default.removeItem(at: Self.geniusTokenFileURL)
         hasGeniusToken = false
     }
 

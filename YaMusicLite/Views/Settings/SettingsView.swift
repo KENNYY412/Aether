@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var downloadsBytes: UInt64 = 0
     @State private var showLogoutConfirm = false
     @State private var showClearDownloadsConfirm = false
+    @State private var showClearGeniusConfirm = false
     @State private var showAutoDownloadExistingAlert = false
     @State private var showCustomizeHome = false
     @State private var isClearingCache = false
@@ -266,16 +267,29 @@ struct SettingsView: View {
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.foreground)
                             Spacer()
-                            Text(settings.hasGeniusToken ? "Сохранён" : "Не задан")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(settings.hasGeniusToken ? Theme.success : Theme.foregroundFaint)
+                            if settings.hasGeniusToken {
+                                Text("Сохранён \(settings.geniusTokenHint ?? "")")
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(Theme.success)
+                            } else {
+                                Text("Не задан")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Theme.foregroundFaint)
+                            }
                         }
 
                         HStack(spacing: 8) {
-                            SecureField("Вставь токен Genius...", text: $geniusTokenInput)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .font(.callout.monospaced())
+                            SecureField(
+                                settings.hasGeniusToken ? "Вставь новый токен для замены..." : "Вставь токен Genius...",
+                                text: $geniusTokenInput
+                            )
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .font(.callout.monospaced())
+                            .onSubmit {
+                                commitGeniusTokenIfEntered()
+                            }
 
                             Button {
                                 if let pasted = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !pasted.isEmpty {
@@ -299,74 +313,54 @@ struct SettingsView: View {
                         .background(Theme.surface2)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                        if let geniusPortalURL = URL(string: "https://genius.com/api-clients") {
-                            Link(destination: geniusPortalURL) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "arrow.up.right.square")
-                                        .font(.subheadline.weight(.semibold))
-                                    Text("Получить токен на genius.com/api-clients")
-                                        .font(.subheadline.weight(.semibold))
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption.weight(.semibold))
-                                        .opacity(0.7)
-                                }
-                                .foregroundStyle(settings.accentColor)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
-                                .background(settings.accentColor.opacity(0.12))
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        Text("Зайди по ссылке -> создай API Client -> нажми «Generate Access Token» -> скопируй и вставь сюда.")
-                            .font(.caption)
-                            .foregroundStyle(Theme.foregroundDim)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        HStack(spacing: 10) {
+                        if !geniusTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Button {
-                                settings.saveGeniusToken(geniusTokenInput)
-                                geniusTokenInput = ""
-                                Task { await GeniusAPIService.shared.clearCache() }
-                                appState.showToast("Токен Genius сохранён")
+                                commitGeniusTokenIfEntered()
                             } label: {
-                                Text("Сохранить")
+                                Text("Сохранить токен")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(settings.accentForegroundColor)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 9)
+                                    .padding(.vertical, 10)
                                     .background(settings.accentColor)
                                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
                             .buttonStyle(.plain)
-                            .disabled(geniusTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                            if settings.hasGeniusToken {
-                                Button {
-                                    settings.clearGeniusToken()
-                                    Task { await GeniusAPIService.shared.clearCache() }
-                                    appState.showToast("Токен Genius удален")
-                                } label: {
-                                    Text("Удалить")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(Theme.danger)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 9)
-                                        .background(Theme.surface2)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                            }
                         }
                     }
                     .padding(.vertical, 4)
                     .listRowBackground(Theme.surface)
+
+                    if let geniusPortalURL = URL(string: "https://genius.com/api-clients") {
+                        Link(destination: geniusPortalURL) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "arrow.up.right.square")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("Получить токен на genius.com/api-clients")
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .opacity(0.7)
+                            }
+                            .foregroundStyle(settings.accentColor)
+                        }
+                        .listRowBackground(Theme.surface)
+                    }
+
+                    if settings.hasGeniusToken {
+                        Button(role: .destructive) {
+                            showClearGeniusConfirm = true
+                        } label: {
+                            Label("Удалить токен Genius", systemImage: "trash")
+                                .foregroundStyle(Theme.danger)
+                        }
+                        .listRowBackground(Theme.surface)
+                    }
                 } header: {
                     Text("Genius API")
                 } footer: {
-                    Text("Токен нужен для разборов и аннотаций строк в тексте песен. Хранится локально на устройстве.")
+                    Text("Зайди на genius.com/api-clients -> создай API Client -> нажми «Generate Access Token» -> скопируй и вставь сюда. Токен хранится только на твоём iPhone.")
                         .foregroundStyle(Theme.foregroundFaint)
                 }
 
@@ -404,6 +398,7 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Готово") {
+                        commitGeniusTokenIfEntered()
                         dismiss()
                     }
                     .fontWeight(.semibold)
@@ -427,6 +422,16 @@ struct SettingsView: View {
                 }
             } message: {
                 Text("Ты выйдешь из аккаунта, а воспроизведение будет остановлено.")
+            }
+            .alert("Удалить токен Genius?", isPresented: $showClearGeniusConfirm) {
+                Button("Отмена", role: .cancel) {}
+                Button("Удалить", role: .destructive) {
+                    settings.clearGeniusToken()
+                    Task { await GeniusAPIService.shared.clearCache() }
+                    appState.showToast("Токен Genius удалён")
+                }
+            } message: {
+                Text("Разборы строчек с Genius перестанут загружаться, пока не вставишь токен заново.")
             }
             .alert("Удалить все загрузки?", isPresented: $showClearDownloadsConfirm) {
                 Button("Отмена", role: .cancel) {}
@@ -463,6 +468,15 @@ struct SettingsView: View {
     private var formattedDownloadsUsage: String {
         let mb = Double(downloadsBytes) / (1024.0 * 1024.0)
         return String(format: "%.1f МБ", mb)
+    }
+
+    private func commitGeniusTokenIfEntered() {
+        let cleaned = geniusTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        settings.saveGeniusToken(cleaned)
+        geniusTokenInput = ""
+        Task { await GeniusAPIService.shared.clearCache() }
+        appState.showToast("Токен Genius сохранён")
     }
 
     private func refreshCacheSizes() async {
