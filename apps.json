@@ -26,7 +26,7 @@
           "date": "2026-12-30",
           "localizedDescription": "Первый публичный релиз Aether: OLED-интерфейс, Lossless FLAC, офлайн-скачивание, Моя волна, обход цензуры с отправкой новых треков, поиск треков и плейлистов по SoundCloud и YouTube, синхронизированные тексты и Genius",
           "downloadURL": "https://github.com/KENNYY412/Aether/releases/latest/download/Aether.ipa",
-          "size": 4130954,
+          "size": 4345616,
           "minOSVersion": "16.0"
         }
       ],
