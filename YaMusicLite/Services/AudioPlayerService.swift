@@ -67,9 +67,10 @@ final class AudioPlayerService: ObservableObject {
     private let streamService = YandexStreamService()
     private let settings: SettingsStore
 
-    private let avPlayer = AVPlayer()
+    private var avPlayer = AVPlayer()
     private var originalQueue: [YMTrack] = []
     private var timeObserverToken: Any?
+    private var timeObserverPlayer: AVPlayer?
     private var itemEndObserver: NSObjectProtocol?
     private var itemFailObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
@@ -132,8 +133,9 @@ final class AudioPlayerService: ObservableObject {
         preloadTask?.cancel()
         crossfadeTask?.cancel()
         outgoingPlayer?.pause()
-        if let token = timeObserverToken {
-            avPlayer.removeTimeObserver(token)
+        outgoingPlayer?.replaceCurrentItem(with: nil)
+        if let token = timeObserverToken, let observed = timeObserverPlayer {
+            observed.removeTimeObserver(token)
         }
         if let obs = itemEndObserver {
             NotificationCenter.default.removeObserver(obs)
@@ -243,11 +245,21 @@ final class AudioPlayerService: ObservableObject {
         center.likeCommand.isActive = isTrackLikedProvider?(track) ?? false
     }
 
-    private func observePlayerAndSession() {
+    private func detachTimeObserver() {
+        if let token = timeObserverToken, let observed = timeObserverPlayer {
+            observed.removeTimeObserver(token)
+        }
+        timeObserverToken = nil
+        timeObserverPlayer = nil
+    }
+
+    private func attachTimeObserver(to player: AVPlayer) {
+        detachTimeObserver()
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
-        timeObserverToken = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            Task { @MainActor [weak self] in
-                guard let self, !self.isSeeking, !self.isLoadingTrack else { return }
+        timeObserverPlayer = player
+        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak player] time in
+            Task { @MainActor [weak self, weak player] in
+                guard let self, let player, player === self.avPlayer, !self.isSeeking, !self.isLoadingTrack else { return }
                 let secs = time.seconds
                 if secs.isFinite && secs >= 0 {
                     self.progress.currentTime = secs
@@ -290,7 +302,7 @@ final class AudioPlayerService: ObservableObject {
                    self.sleepTimerOption != .endOfTrack {
                     let dur = self.progress.duration
                     let remaining = dur - secs
-                    let hasNext = (self.currentIndex + 1 < self.queue.count) || self.repeatMode == .all
+                    let hasNext = (self.currentIndex + 1 < self.queue.count) || self.repeatMode == .all || self.isWave
                     if dur > (xf * 2 + 4), remaining > 0.3, remaining <= xf, hasNext {
                         self.isCrossfading = true
                         Task { [weak self] in
@@ -300,6 +312,10 @@ final class AudioPlayerService: ObservableObject {
                 }
             }
         }
+    }
+
+    private func observePlayerAndSession() {
+        attachTimeObserver(to: avPlayer)
 
         itemEndObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
@@ -469,6 +485,7 @@ final class AudioPlayerService: ObservableObject {
                                 self.startPreparedItem(item, info: fallbackInfo, track: track, generation: generation, autoplay: autoplay, useCrossfade: false)
                             } catch {
                                 guard self.loadGeneration == generation else { return }
+                                self.cancelCrossfade()
                                 self.isPlaying = false
                                 self.isLoadingTrack = false
                                 self.errorMessage = track.id.hasPrefix("yt:")
@@ -485,6 +502,7 @@ final class AudioPlayerService: ObservableObject {
                                 await self?.streamService.invalidateCache(for: track.id)
                             }
                         }
+                        self.cancelCrossfade()
                         self.isPlaying = false
                         self.isLoadingTrack = false
                         let desc: String
@@ -762,6 +780,9 @@ final class AudioPlayerService: ObservableObject {
         settings.playbackSpeed = clamped
         if isPlaying {
             avPlayer.rate = clamped
+            if isCrossfading {
+                outgoingPlayer?.rate = clamped
+            }
         }
         updateNowPlayingInfo()
     }
@@ -1425,12 +1446,22 @@ final class AudioPlayerService: ObservableObject {
         autoplay: Bool,
         useCrossfade: Bool
     ) {
-        let fadeDuration = useCrossfade ? settings.crossfadeSeconds : 0
-        var oldItemForFade: AVPlayerItem?
-        if fadeDuration > 0, autoplay, let existing = avPlayer.currentItem {
-            oldItemForFade = existing
-            avPlayer.replaceCurrentItem(with: nil)
+        let configuredFade = (useCrossfade && isCrossfading) ? settings.crossfadeSeconds : 0
+        let effectiveAutoplay = (useCrossfade && !isCrossfading) ? false : autoplay
+
+        // Compute actual remaining playback time on the outgoing player so crossfade finishes before track end
+        var actualFadeDuration: Double = 0
+        if configuredFade > 0, effectiveAutoplay, let existingItem = avPlayer.currentItem {
+            let currentSecs = avPlayer.currentTime().seconds
+            let itemDur = existingItem.duration.seconds
+            let dur = (itemDur.isFinite && itemDur > 0) ? itemDur : progress.duration
+            let remaining = (currentSecs.isFinite && dur.isFinite) ? (dur - currentSecs) : 0
+            if remaining >= 0.35 {
+                actualFadeDuration = min(configuredFade, remaining)
+            }
         }
+
+        let shouldCrossfade = actualFadeDuration > 0
 
         // Preserve any previous external temp file during crossfade, or delete it right after replacement
         let previousTempURL = (activeExternalTempFileURL != finalInfo.url) ? activeExternalTempFileURL : nil
@@ -1439,35 +1470,63 @@ final class AudioPlayerService: ObservableObject {
         }
 
         currentStreamInfo = finalInfo
-        observeCurrentItemStatus(
-            finalItem,
-            generation: gen,
-            track: track,
-            isCensorReplaced: finalInfo.isCensorReplaced,
-            autoplay: autoplay
-        )
-        avPlayer.replaceCurrentItem(with: finalItem)
 
-        if autoplay {
+        if shouldCrossfade {
+            // A/B deck swap: keep the outgoing track playing uninterrupted on its OWN AVPlayer.
+            // Never attach an existing AVPlayerItem to a second AVPlayer (AVFoundation throws NSInvalidArgumentException).
+            cancelCrossfade()
+            detachTimeObserver()
+
+            let oldPlayer = avPlayer
+            let incomingPlayer = AVPlayer()
+            incomingPlayer.automaticallyWaitsToMinimizeStalling = true
+            incomingPlayer.volume = 0.0
+
+            avPlayer = incomingPlayer
+            attachTimeObserver(to: incomingPlayer)
+            incomingPlayer.replaceCurrentItem(with: finalItem)
+
+            observeCurrentItemStatus(
+                finalItem,
+                generation: gen,
+                track: track,
+                isCensorReplaced: finalInfo.isCensorReplaced,
+                autoplay: effectiveAutoplay
+            )
+
             activateAudioSession()
-            if fadeDuration > 0, let oldItem = oldItemForFade {
-                runCrossfade(outgoingItem: oldItem, duration: fadeDuration, outgoingTempURL: previousTempURL)
-            } else {
-                if let previousTempURL {
-                    try? FileManager.default.removeItem(at: previousTempURL)
-                }
-                avPlayer.volume = 1.0
-                avPlayer.play()
-                avPlayer.rate = settings.playbackSpeed
-            }
+            runCrossfade(
+                outgoingPlayer: oldPlayer,
+                duration: actualFadeDuration,
+                outgoingTempURL: previousTempURL
+            )
             isPlaying = true
         } else {
+            cancelCrossfade()
             if let previousTempURL {
                 try? FileManager.default.removeItem(at: previousTempURL)
             }
-            avPlayer.volume = 1.0
-            avPlayer.pause()
-            isPlaying = false
+
+            avPlayer.replaceCurrentItem(with: finalItem)
+            observeCurrentItemStatus(
+                finalItem,
+                generation: gen,
+                track: track,
+                isCensorReplaced: finalInfo.isCensorReplaced,
+                autoplay: effectiveAutoplay
+            )
+
+            if effectiveAutoplay {
+                activateAudioSession()
+                avPlayer.volume = 1.0
+                avPlayer.play()
+                avPlayer.rate = settings.playbackSpeed
+                isPlaying = true
+            } else {
+                avPlayer.volume = 1.0
+                avPlayer.pause()
+                isPlaying = false
+            }
         }
 
         statsTrack = track
@@ -1481,7 +1540,7 @@ final class AudioPlayerService: ObservableObject {
         loadArtworkForNowPlaying(track: track)
         scheduleNextTrackPreload(generation: gen)
 
-        if isWave && autoplay && !track.isExternal {
+        if isWave && effectiveAutoplay && !track.isExternal {
             let st = stationId
             let sid = waveSessionId
             let bid = waveBatchId
@@ -1503,33 +1562,35 @@ final class AudioPlayerService: ObservableObject {
         }
     }
 
-    private func runCrossfade(outgoingItem: AVPlayerItem, duration: Double, outgoingTempURL: URL? = nil) {
-        cancelCrossfade()
+    private func runCrossfade(outgoingPlayer oldPlayer: AVPlayer, duration: Double, outgoingTempURL: URL? = nil) {
         outgoingExternalTempFileURL = outgoingTempURL
+        outgoingPlayer = oldPlayer
         isCrossfading = true
 
-        let out = AVPlayer(playerItem: outgoingItem)
-        out.volume = 1.0
-        out.play()
-        out.rate = settings.playbackSpeed
-        outgoingPlayer = out
+        if oldPlayer.rate == 0 {
+            oldPlayer.play()
+            oldPlayer.rate = settings.playbackSpeed
+        }
 
         avPlayer.volume = 0.0
         avPlayer.play()
         avPlayer.rate = settings.playbackSpeed
 
-        let steps = 20
-        let stepNs = UInt64(max(0.05, duration / Double(steps)) * 1_000_000_000)
+        let steps = 30
+        let stepNs = UInt64(max(0.03, duration / Double(steps)) * 1_000_000_000)
 
         crossfadeTask = Task { [weak self] in
             for step in 1...steps {
                 try? await Task.sleep(nanoseconds: stepNs)
                 guard let self, !Task.isCancelled else { return }
-                let fraction = Float(step) / Float(steps)
-                self.avPlayer.volume = fraction
-                self.outgoingPlayer?.volume = max(0, 1.0 - fraction)
+                let t = Double(step) / Double(steps)
+                // Equal-power fade curve avoids the -3 dB mid-transition volume dip
+                let fadeIn = Float(sin(t * Double.pi * 0.5))
+                let fadeOut = Float(cos(t * Double.pi * 0.5))
+                self.avPlayer.volume = fadeIn
+                self.outgoingPlayer?.volume = max(0, fadeOut)
             }
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             self.outgoingPlayer?.pause()
             self.outgoingPlayer?.replaceCurrentItem(with: nil)
             self.outgoingPlayer = nil
