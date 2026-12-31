@@ -20,6 +20,8 @@ struct WaveVisualizerView: View {
             switch style {
             case .orb:
                 orbStyle
+            case .yinYang:
+                yinYangStyle
             case .aurora:
                 auroraStyle
             case .bar:
@@ -35,7 +37,8 @@ struct WaveVisualizerView: View {
     }
 
     private func updateAnimationState(active: Bool) {
-        if active {
+        let needsSwiftUIAnimation = (style == .aurora || style == .bar)
+        if active && needsSwiftUIAnimation {
             withAnimation(.easeInOut(duration: 3.4).repeatForever(autoreverses: true)) {
                 pulse = true
             }
@@ -219,6 +222,177 @@ struct WaveVisualizerView: View {
                             .foregroundStyle(Color.white)
                             .offset(x: isWavePlaying ? 0 : 2.5)
                             .shadow(color: .black.opacity(0.55), radius: 8)
+                    }
+                }
+            }
+            .contentShape(Circle())
+            .onTapGesture(perform: onPlayToggle)
+
+            VStack(spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(activeTitle)
+                        .font(.title3.bold())
+                        .foregroundStyle(Theme.foreground)
+
+                    Button(action: onOpenSettings) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.foregroundDim)
+                            .padding(7)
+                            .background(Theme.surface2)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(Theme.foregroundDim)
+                    .lineLimit(1)
+                    .padding(.horizontal, 16)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
+    }
+
+    // MARK: - 1B. Living Yin-Yang OLED Visualizer (60fps Metal Canvas)
+
+    private var yinYangStyle: some View {
+        VStack(spacing: 12) {
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isVisible)) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let energy: Double = isWavePlaying ? 1.0 : (isLoading ? 0.65 : 0.25)
+                let beat: Double = isWavePlaying
+                    ? (0.5 + 0.5 * sin(t * 4.0) * 0.65 + 0.35 * sin(t * 7.2 + 0.5))
+                    : (0.5 + 0.5 * sin(t * 1.2))
+                let rotation = t * (isWavePlaying ? 0.55 : 0.14)
+
+                ZStack {
+                    Canvas { ctx, size in
+                        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                        let baseR: CGFloat = 58 + CGFloat(beat * 4.5 * energy)
+
+                        // 1. Expanding monochrome pulse rings
+                        if isWavePlaying || isLoading {
+                            for ring in 0..<2 {
+                                let phase = (t * (isWavePlaying ? 0.38 : 0.24) + Double(ring) * 0.5).truncatingRemainder(dividingBy: 1.0)
+                                let radius = baseR + CGFloat(phase * 44.0)
+                                let alpha = (1.0 - phase) * (isWavePlaying ? 0.32 : 0.18)
+                                let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+                                ctx.stroke(
+                                    Path(ellipseIn: rect),
+                                    with: .color(Color.white.opacity(alpha)),
+                                    lineWidth: CGFloat(1.8 - phase * 1.0)
+                                )
+                            }
+                        }
+
+                        // 2. Dual-polarity soft halo (silver-white glow)
+                        let auraR: CGFloat = 94 + CGFloat(beat * 7.0 * energy)
+                        let auraRect = CGRect(x: center.x - auraR, y: center.y - auraR, width: auraR * 2, height: auraR * 2)
+                        ctx.fill(
+                            Path(ellipseIn: auraRect),
+                            with: .radialGradient(
+                                Gradient(colors: [
+                                    Color.white.opacity(isWavePlaying ? 0.24 : 0.13),
+                                    Color.white.opacity(0.05),
+                                    Color.clear
+                                ]),
+                                center: center,
+                                startRadius: 30,
+                                endRadius: auraR
+                            )
+                        )
+
+                        // 3. Alternating light/dark radial spectrum bars around the rim
+                        let barCount = 36
+                        for i in 0..<barCount {
+                            let angle = (Double(i) / Double(barCount)) * .pi * 2.0 + rotation * 0.4
+                            let w1 = sin(Double(i) * 0.7 + t * 5.0)
+                            let w2 = cos(Double(i) * 1.3 - t * 3.5)
+                            let amp = max(0.0, (w1 * 0.55 + w2 * 0.45 + 1.0) * 0.5)
+                            let barLen: CGFloat = isWavePlaying
+                                ? CGFloat(4.0 + amp * 15.0)
+                                : CGFloat(2.0 + amp * 4.0)
+                            let innerR = baseR + 4
+                            let outerR = innerR + barLen
+                            var p = Path()
+                            p.move(to: CGPoint(x: center.x + CGFloat(cos(angle)) * innerR, y: center.y + CGFloat(sin(angle)) * innerR))
+                            p.addLine(to: CGPoint(x: center.x + CGFloat(cos(angle)) * outerR, y: center.y + CGFloat(sin(angle)) * outerR))
+                            let isBrightHalf = cos(angle - rotation) >= 0
+                            let col = isBrightHalf
+                                ? Color.white.opacity(isWavePlaying ? (0.40 + amp * 0.55) : 0.28)
+                                : Color(hex: 0x71717A).opacity(isWavePlaying ? (0.35 + amp * 0.40) : 0.20)
+                            ctx.stroke(p, with: .color(col), style: StrokeStyle(lineWidth: 2.1, lineCap: .round))
+                        }
+
+                        // 4. Rotating Yin-Yang Taijitu sphere
+                        var rotated = ctx
+                        rotated.translateBy(x: center.x, y: center.y)
+                        rotated.rotate(by: .radians(rotation))
+
+                        let fullRect = CGRect(x: -baseR, y: -baseR, width: baseR * 2, height: baseR * 2)
+                        rotated.fill(
+                            Path(ellipseIn: fullRect),
+                            with: .linearGradient(
+                                Gradient(colors: [Color(hex: 0xFAFAFC), Color(hex: 0xD4D4D8)]),
+                                startPoint: CGPoint(x: -baseR, y: -baseR),
+                                endPoint: CGPoint(x: baseR, y: baseR)
+                            )
+                        )
+
+                        // Dark Yin half
+                        var yinPath = Path()
+                        yinPath.addArc(center: .zero, radius: baseR, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
+                        yinPath.addArc(center: CGPoint(x: 0, y: baseR / 2), radius: baseR / 2, startAngle: .degrees(90), endAngle: .degrees(-90), clockwise: false)
+                        yinPath.addArc(center: CGPoint(x: 0, y: -baseR / 2), radius: baseR / 2, startAngle: .degrees(90), endAngle: .degrees(-90), clockwise: true)
+                        yinPath.closeSubpath()
+                        rotated.fill(
+                            yinPath,
+                            with: .linearGradient(
+                                Gradient(colors: [Color(hex: 0x111115), Color(hex: 0x050507)]),
+                                startPoint: CGPoint(x: 0, y: -baseR),
+                                endPoint: CGPoint(x: 0, y: baseR)
+                            )
+                        )
+
+                        // Contrasting Yin & Yang eyes
+                        let eyeR = baseR * 0.145
+                        rotated.fill(
+                            Path(ellipseIn: CGRect(x: -eyeR, y: -baseR / 2 - eyeR, width: eyeR * 2, height: eyeR * 2)),
+                            with: .color(Color(hex: 0x08080B))
+                        )
+                        rotated.fill(
+                            Path(ellipseIn: CGRect(x: -eyeR, y: baseR / 2 - eyeR, width: eyeR * 2, height: eyeR * 2)),
+                            with: .color(Color(hex: 0xFAFAFC))
+                        )
+
+                        // Crisp luminous rim
+                        rotated.stroke(
+                            Path(ellipseIn: fullRect),
+                            with: .color(Color.white.opacity(isWavePlaying ? 0.72 : 0.42)),
+                            lineWidth: 1.5
+                        )
+                    }
+                    .frame(width: 214, height: 214)
+
+                    // Center frosted glass Play/Pause button so icon stays legible over both black and white halves
+                    ZStack {
+                        Circle()
+                            .fill(Color.black.opacity(0.58))
+                            .frame(width: 52, height: 52)
+                            .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1))
+                        if isLoading {
+                            ProgressView()
+                                .tint(.white)
+                                .scaleEffect(1.0)
+                        } else {
+                            Image(systemName: isWavePlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 22, weight: .bold))
+                                .foregroundStyle(Color.white)
+                                .offset(x: isWavePlaying ? 0 : 1.5)
+                        }
                     }
                 }
             }

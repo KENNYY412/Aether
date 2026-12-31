@@ -315,6 +315,36 @@ struct LibraryView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 44)
                                 .padding(.horizontal, 16)
+                            } else if sortMode == .externalOnly && filterText.isEmpty {
+                                VStack(spacing: 12) {
+                                    Image(systemName: "globe")
+                                        .font(.system(size: 36))
+                                        .foregroundStyle(Theme.foregroundFaint)
+                                    Text("Нет треков из SoundCloud и YouTube")
+                                        .font(.headline)
+                                        .foregroundStyle(Theme.foreground)
+                                        .multilineTextAlignment(.center)
+                                    Text("Лайкни трек во внешнем поиске - он появится здесь.")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Theme.foregroundDim)
+                                        .multilineTextAlignment(.center)
+                                    Button {
+                                        sortMode = .newest
+                                    } label: {
+                                        Text("Сбросить фильтр")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(settings.accentForegroundColor)
+                                            .padding(.horizontal, 16)
+                                            .padding(.vertical, 9)
+                                            .background(settings.accentColor)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.top, 4)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 44)
+                                .padding(.horizontal, 16)
                             } else {
                                 VStack(spacing: 10) {
                                     Image(systemName: filterText.isEmpty ? "heart" : "magnifyingglass")
@@ -358,7 +388,7 @@ struct LibraryView: View {
                     .padding(.bottom, 28)
                 }
                 .scrollDismissesKeyboard(.immediately)
-                .background(Theme.background.ignoresSafeArea())
+                .aetherBackground(isActive: appState.selectedTab == .library)
                 .toolbar(.hidden, for: .navigationBar)
                 .refreshable {
                     await appState.refreshLibrary()
@@ -415,13 +445,10 @@ struct LibraryView: View {
             .onChange(of: sortMode) { _ in
                 scheduleFilterRecompute(debounced: false)
             }
-            .onChange(of: appState.likedTracks.count) { _ in
+            .onChange(of: appState.likedTracksVersion) { _ in
                 scheduleFilterRecompute(debounced: false)
             }
-            .onChange(of: appState.likedTracks.first?.id) { _ in
-                scheduleFilterRecompute(debounced: false)
-            }
-            .onChange(of: appState.downloadedTrackIDs.count) { _ in
+            .onChange(of: appState.downloadedTracksVersion) { _ in
                 if offlineOnly {
                     scheduleFilterRecompute(debounced: false)
                 }

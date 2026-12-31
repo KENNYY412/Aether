@@ -60,6 +60,8 @@ struct StatsView: View {
                                     Button {
                                         if !artist.id.isEmpty {
                                             path.append(AppRoute.artist(artist.id, artist.name))
+                                        } else {
+                                            path.append(AppRoute.artist("ext_sc:\(artist.name.lowercased())", artist.name))
                                         }
                                     } label: {
                                         HStack(spacing: 12) {
@@ -114,7 +116,7 @@ struct StatsView: View {
                             VStack(spacing: 8) {
                                 ForEach(Array(topTracks.enumerated()), id: \.element.id) { idx, item in
                                     Button {
-                                        Task { await playTopTrack(item) }
+                                        Task { await playTopTrack(at: idx, in: topTracks) }
                                     } label: {
                                         HStack(spacing: 12) {
                                             Text("\(idx + 1)")
@@ -173,7 +175,7 @@ struct StatsView: View {
             .padding(.top, 12)
             .padding(.bottom, 28)
         }
-        .background(Theme.background.ignoresSafeArea())
+        .aetherBackground()
         .navigationTitle("Статистика")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -236,32 +238,61 @@ struct StatsView: View {
         return "\(Int(seconds)) сек"
     }
 
-    private func playTopTrack(_ stat: TrackPlayStat) async {
-        if let local = appState.likedTracks.first(where: { $0.baseId == stat.id || $0.id == stat.id })
-            ?? appState.downloadedTracks.first(where: { $0.baseId == stat.id || $0.id == stat.id }) {
-            await appState.player.play(tracks: [local], startIndex: 0)
-            return
+    private func playTopTrack(at index: Int, in list: [TrackPlayStat]) async {
+        guard index >= 0, index < list.count else { return }
+        var resolved: [YMTrack] = []
+        var missingYandexIDs: [String] = []
+        var localMap: [String: YMTrack] = [:]
+
+        for t in appState.likedTracks { localMap[t.baseId] = t; localMap[t.id] = t }
+        for t in appState.downloadedTracks { localMap[t.baseId] = t; localMap[t.id] = t }
+
+        for stat in list {
+            if localMap[stat.id] == nil && !stat.id.hasPrefix("sc:") && !stat.id.hasPrefix("yt:") {
+                missingYandexIDs.append(stat.id)
+            }
         }
-        if stat.id.hasPrefix("sc:") || stat.id.hasPrefix("yt:") {
-            let prefix = stat.id.hasPrefix("yt:") ? "ext_yt:" : "ext_sc:"
-            let rebuilt = YMTrack(
-                id: stat.id,
-                title: stat.title,
-                artists: [YMArtist(id: "\(prefix)\(stat.artistNames.lowercased())", name: stat.artistNames, coverURL: nil)],
-                albumId: nil,
-                albumTitle: stat.id.hasPrefix("yt:") ? "YouTube" : "SoundCloud",
-                coverURL: stat.coverURL,
-                coverURLLarge: stat.coverURL,
-                durationMs: nil,
-                available: true
-            )
-            await appState.player.play(tracks: [rebuilt], startIndex: 0)
-            return
+        if !missingYandexIDs.isEmpty, let fetched = try? await appState.api.tracks(ids: missingYandexIDs) {
+            for t in fetched {
+                localMap[t.baseId] = t
+                localMap[t.id] = t
+            }
         }
-        if let fetched = try? await appState.api.tracks(ids: [stat.id]), let first = fetched.first {
-            await appState.player.play(tracks: [first], startIndex: 0)
-        } else {
+
+        var targetPlayIndex = 0
+        let targetStatId = list[index].id
+        for stat in list {
+            let track: YMTrack?
+            if let found = localMap[stat.id] {
+                track = found
+            } else if stat.id.hasPrefix("sc:") || stat.id.hasPrefix("yt:") {
+                let prefix = stat.id.hasPrefix("yt:") ? "ext_yt:" : "ext_sc:"
+                track = YMTrack(
+                    id: stat.id,
+                    title: stat.title,
+                    artists: [YMArtist(id: "\(prefix)\(stat.artistNames.lowercased())", name: stat.artistNames, coverURL: nil)],
+                    albumId: nil,
+                    albumTitle: stat.id.hasPrefix("yt:") ? "YouTube" : "SoundCloud",
+                    coverURL: stat.coverURL,
+                    coverURLLarge: stat.coverURL,
+                    durationMs: nil,
+                    available: true
+                )
+            } else {
+                track = nil
+            }
+            if let track {
+                if stat.id == targetStatId {
+                    targetPlayIndex = resolved.count
+                }
+                resolved.append(track)
+            }
+        }
+
+        guard !resolved.isEmpty else {
             appState.showToast("Не удалось загрузить трек")
+            return
         }
+        await appState.player.play(tracks: resolved, startIndex: targetPlayIndex)
     }
 }

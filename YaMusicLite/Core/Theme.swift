@@ -28,16 +28,23 @@ enum Theme {
     static let radiusLarge: CGFloat = 20
 
     static func configureSystemAppearance() {
-        let navAppearance = UINavigationBarAppearance()
-        navAppearance.configureWithOpaqueBackground()
-        navAppearance.backgroundColor = UIColor.black
-        navAppearance.shadowColor = .clear
-        navAppearance.titleTextAttributes = [.foregroundColor: UIColor(red: 245/255, green: 245/255, blue: 247/255, alpha: 1)]
-        navAppearance.largeTitleTextAttributes = [.foregroundColor: UIColor(red: 245/255, green: 245/255, blue: 247/255, alpha: 1)]
+        let standardAppearance = UINavigationBarAppearance()
+        standardAppearance.configureWithDefaultBackground()
+        standardAppearance.backgroundEffect = UIBlurEffect(style: .systemChromeMaterialDark)
+        standardAppearance.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        standardAppearance.shadowColor = .clear
+        standardAppearance.titleTextAttributes = [.foregroundColor: UIColor(red: 245/255, green: 245/255, blue: 247/255, alpha: 1)]
+        standardAppearance.largeTitleTextAttributes = [.foregroundColor: UIColor(red: 245/255, green: 245/255, blue: 247/255, alpha: 1)]
 
-        UINavigationBar.appearance().standardAppearance = navAppearance
-        UINavigationBar.appearance().scrollEdgeAppearance = navAppearance
-        UINavigationBar.appearance().compactAppearance = navAppearance
+        let edgeAppearance = UINavigationBarAppearance()
+        edgeAppearance.configureWithTransparentBackground()
+        edgeAppearance.shadowColor = .clear
+        edgeAppearance.titleTextAttributes = [.foregroundColor: UIColor(red: 245/255, green: 245/255, blue: 247/255, alpha: 1)]
+        edgeAppearance.largeTitleTextAttributes = [.foregroundColor: UIColor(red: 245/255, green: 245/255, blue: 247/255, alpha: 1)]
+
+        UINavigationBar.appearance().standardAppearance = standardAppearance
+        UINavigationBar.appearance().scrollEdgeAppearance = edgeAppearance
+        UINavigationBar.appearance().compactAppearance = standardAppearance
         UINavigationBar.appearance().tintColor = UIColor.white
     }
 

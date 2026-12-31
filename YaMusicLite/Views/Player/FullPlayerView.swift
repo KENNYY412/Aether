@@ -31,6 +31,7 @@ struct FullPlayerView: View {
     @State private var dragStartedAtTop: Bool? = nil
     @State private var dismissDragOffset: CGFloat = 0
     @State private var hasTriggeredSwipeDismiss = false
+    @State private var isScrubbing = false
 
     var body: some View {
         GeometryReader { geo in
@@ -72,6 +73,11 @@ struct FullPlayerView: View {
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 6, coordinateSpace: .global)
                             .onChanged { value in
+                                guard !isScrubbing else {
+                                    dragStartedAtTop = false
+                                    if dismissDragOffset != 0 { dismissDragOffset = 0 }
+                                    return
+                                }
                                 let dx = value.translation.width
                                 let dy = value.translation.height
                                 if dragStartedAtTop == nil {
@@ -177,6 +183,7 @@ struct FullPlayerView: View {
         }
         .sheet(isPresented: $showSleepSheet) {
             SleepTimerSheetView()
+                .environmentObject(appState)
                 .environmentObject(player)
                 .environmentObject(settings)
         }
@@ -343,6 +350,7 @@ struct FullPlayerView: View {
                 progress: player.progress,
                 fallbackDuration: track.durationSeconds,
                 accentColor: settings.accentColor,
+                isScrubbing: $isScrubbing,
                 onSeek: { target in
                     player.seek(to: target)
                 }
@@ -506,6 +514,30 @@ struct FullPlayerView: View {
                             .background(settings.accentColor.opacity(0.18))
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
+
+                    if player.sleepTimerOption != .off {
+                        Button {
+                            showSleepSheet = true
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "moon.zzz.fill")
+                                    .font(.system(size: 9, weight: .bold))
+                                if case .minutes = player.sleepTimerOption, let endDate = player.sleepTimerEndDate, endDate > Date() {
+                                    Text(endDate, style: .timer)
+                                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                } else {
+                                    Text(player.sleepTimerOption == .endOfTrack ? "До конца" : "0:00")
+                                        .font(.system(size: 10, weight: .bold))
+                                }
+                            }
+                            .foregroundStyle(settings.accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(settings.accentColor.opacity(0.18))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
 
@@ -567,7 +599,7 @@ struct FullPlayerView: View {
                     VStack(spacing: 5) {
                         Image(systemName: "timer")
                             .font(.system(size: 16, weight: .medium))
-                        if case .minutes = player.sleepTimerOption, let endDate = player.sleepTimerEndDate {
+                        if case .minutes = player.sleepTimerOption, let endDate = player.sleepTimerEndDate, endDate > Date() {
                             Text(endDate, style: .timer)
                                 .font(.caption2.weight(.medium).monospacedDigit())
                                 .lineLimit(1)
@@ -613,7 +645,11 @@ struct FullPlayerView: View {
         inlineLyrics = nil
         guard settings.showPlayerMiniLyrics else { return }
         let token = await appState.api.currentToken()
-        let result = try? await appState.lyricsService.fetchLyrics(for: track, token: token)
+        let result = try? await appState.lyricsService.fetchLyrics(
+            for: track,
+            token: token,
+            geniusToken: settings.geniusToken
+        )
         if !Task.isCancelled && player.currentTrack?.id == track.id {
             inlineLyrics = result
         }
@@ -660,6 +696,7 @@ private struct PlayerScrubberView: View {
     @ObservedObject var progress: PlaybackProgress
     let fallbackDuration: Double
     let accentColor: Color
+    @Binding var isScrubbing: Bool
     let onSeek: (Double) -> Void
 
     @State private var isDragging = false
@@ -710,6 +747,7 @@ private struct PlayerScrubberView: View {
                         .onChanged { value in
                             if !isDragging {
                                 isDragging = true
+                                isScrubbing = true
                             }
                             let fraction = max(0, min(1, value.location.x / width))
                             dragProgress = fraction
@@ -718,6 +756,7 @@ private struct PlayerScrubberView: View {
                             let fraction = max(0, min(1, value.location.x / width))
                             let targetSeconds = fraction * effectiveDuration
                             isDragging = false
+                            isScrubbing = false
                             let feedback = UIImpactFeedbackGenerator(style: .light)
                             feedback.impactOccurred()
                             onSeek(targetSeconds)

@@ -72,16 +72,25 @@ private struct MainTabScaffold: View {
                 HomeView()
                     .opacity(appState.selectedTab == .home ? 1 : 0)
                     .allowsHitTesting(appState.selectedTab == .home)
+                    .accessibilityHidden(appState.selectedTab != .home)
                     .zIndex(appState.selectedTab == .home ? 1 : 0)
+
+                ExploreView()
+                    .opacity(appState.selectedTab == .explore ? 1 : 0)
+                    .allowsHitTesting(appState.selectedTab == .explore)
+                    .accessibilityHidden(appState.selectedTab != .explore)
+                    .zIndex(appState.selectedTab == .explore ? 1 : 0)
 
                 SearchView()
                     .opacity(appState.selectedTab == .search ? 1 : 0)
                     .allowsHitTesting(appState.selectedTab == .search)
+                    .accessibilityHidden(appState.selectedTab != .search)
                     .zIndex(appState.selectedTab == .search ? 1 : 0)
 
                 LibraryView()
                     .opacity(appState.selectedTab == .library ? 1 : 0)
                     .allowsHitTesting(appState.selectedTab == .library)
+                    .accessibilityHidden(appState.selectedTab != .library)
                     .zIndex(appState.selectedTab == .library ? 1 : 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -100,10 +109,10 @@ private struct MainTabScaffold: View {
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
                     .padding(.bottom, 6)
-                    .background(Theme.background)
+                    .background(appState.settings.hasCustomBackground ? Color.black.opacity(0.42) : Theme.background)
             }
 
-            CustomTabBar(selectedTab: $appState.selectedTab) { tab in
+            CustomTabBar(selectedTab: $appState.selectedTab, hasCustomBackground: appState.settings.hasCustomBackground) { tab in
                 appState.resetTab(tab)
             }
         }
@@ -129,24 +138,34 @@ private struct MainTabScaffold: View {
 
 private struct CustomTabBar: View {
     @Binding var selectedTab: MainTab
+    let hasCustomBackground: Bool
     let onReselect: (MainTab) -> Void
 
     var body: some View {
         HStack(spacing: 0) {
             tabItem(.home, title: "Главная", activeIcon: "house.fill", inactiveIcon: "house")
+            tabItem(.explore, title: "Новинки", activeIcon: "flame.fill", inactiveIcon: "flame")
             tabItem(.search, title: "Поиск", activeIcon: "magnifyingglass", inactiveIcon: "magnifyingglass")
             tabItem(.library, title: "Медиатека", activeIcon: "heart.fill", inactiveIcon: "heart")
         }
         .padding(.top, 9)
         .padding(.bottom, 6)
         .background(
-            Color(hex: 0x050507)
-                .overlay(alignment: .top) {
+            Group {
+                if hasCustomBackground {
                     Rectangle()
-                        .fill(Color.white.opacity(0.06))
-                        .frame(height: 0.6)
+                        .fill(.ultraThinMaterial)
+                        .overlay(Color.black.opacity(0.45))
+                } else {
+                    Color(hex: 0x050507)
                 }
-                .ignoresSafeArea(edges: .bottom)
+            }
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(Color.white.opacity(hasCustomBackground ? 0.12 : 0.06))
+                    .frame(height: 0.6)
+            }
+            .ignoresSafeArea(edges: .bottom)
         )
     }
 

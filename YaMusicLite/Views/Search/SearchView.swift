@@ -124,11 +124,22 @@ struct SearchView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.top, 40)
                         } else if let errorMessage {
-                            Text(errorMessage)
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.danger)
-                                .frame(maxWidth: .infinity)
-                                .padding(.top, 40)
+                            VStack(spacing: 12) {
+                                Text(errorMessage)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.danger)
+                                    .multilineTextAlignment(.center)
+                                Button {
+                                    scheduleDebouncedSearch(for: query, immediate: true)
+                                } label: {
+                                    Label("Повторить", systemImage: "arrow.clockwise")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(settings.accentColor)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 40)
                         } else if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             emptyQueryView
                         } else if mode == .external {
@@ -215,7 +226,7 @@ struct SearchView: View {
                     }
                 }
             }
-            .background(Theme.background.ignoresSafeArea())
+            .aetherBackground(isActive: appState.selectedTab == .search)
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: AppRoute.self) { route in
                 switch route {
@@ -375,7 +386,9 @@ struct SearchView: View {
             HStack(spacing: 8) {
                 ForEach(suggestions, id: \.self) { text in
                     Button {
+                        dismissKeyboard()
                         query = text
+                        scheduleDebouncedSearch(for: text, immediate: true)
                     } label: {
                         Text(text)
                             .font(.caption)

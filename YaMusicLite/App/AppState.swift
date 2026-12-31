@@ -5,6 +5,7 @@ import WebKit
 
 enum MainTab: Hashable {
     case home
+    case explore
     case search
     case library
 }
@@ -52,6 +53,7 @@ final class AppState: ObservableObject {
     @Published var pendingExternalSearchQuery: String?
     @Published var tabResetCounts: [MainTab: Int] = [
         .home: 0,
+        .explore: 0,
         .search: 0,
         .library: 0
     ]
@@ -66,10 +68,16 @@ final class AppState: ObservableObject {
     @Published var likedAlbumIDs: Set<String> = []
     @Published var likedArtistIDs: Set<String> = []
     @Published var censorBypassTrackIDs: Set<String> = []
-    @Published var likedTracks: [YMTrack] = []
+    @Published var likedTracks: [YMTrack] = [] {
+        didSet { likedTracksVersion &+= 1 }
+    }
+    @Published var likedTracksVersion: UInt64 = 0
     @Published var likedExternalTracks: [YMTrack] = []
     @Published var downloadedTracks: [YMTrack] = []
-    @Published var downloadedTrackIDs: Set<String> = []
+    @Published var downloadedTrackIDs: Set<String> = [] {
+        didSet { downloadedTracksVersion &+= 1 }
+    }
+    @Published var downloadedTracksVersion: UInt64 = 0
     @Published var downloadingTrackIDs: Set<String> = []
     @Published var batchDownloadProgress: BatchDownloadProgress?
     @Published var likedBackfillProgress: LikedBackfillProgress?
@@ -80,6 +88,8 @@ final class AppState: ObservableObject {
 
     private var likedBackfillTask: Task<Void, Never>?
     private var batchDownloadTask: Task<Void, Never>?
+    private var batchDownloadGeneration: UInt64 = 0
+    private var chartGeneration: UInt64 = 0
 
     var visiblePlaylists: [YMPlaylist] {
         playlists.filter { !settings.hiddenPlaylistIDs.contains($0.id) }
@@ -94,6 +104,13 @@ final class AppState: ObservableObject {
     @Published var wheelItems: [YMWheelItem] = []
     @Published var stations: [YMStationBrief] = []
     @Published var isLoadingHome: Bool = false
+
+    // Explore (New Releases & Trends) state
+    @Published var newReleases: [YMNewRelease] = []
+    @Published var chartTracks: [YMChartTrackItem] = []
+    @Published var chartRegion: YMChartRegion = .russia
+    @Published var isLoadingExplore: Bool = false
+    @Published var exploreError: String?
 
     // Toast notification
     @Published var toastMessage: String?
@@ -189,8 +206,15 @@ final class AppState: ObservableObject {
             await loadInitialData()
         } catch YMAPIError.unauthorized {
             guard await api.currentToken() == token else { return }
+            player.stopAndClear()
             KeychainStore.delete(.yandexOAuthToken)
             PersistenceStore.clearProfile()
+            showFullPlayer = false
+            showSettings = false
+            showOnboarding = false
+            pendingShowOnboarding = false
+            pendingShowSettings = false
+            trackForPlaylistSheet = nil
             isAuthenticated = false
             isCheckingSession = false
             authError = "Сессия истекла. Войди снова."
@@ -213,7 +237,6 @@ final class AppState: ObservableObject {
             return
         }
 
-        isCheckingSession = true
         authError = nil
         await api.updateToken(cleaned)
 
@@ -227,7 +250,6 @@ final class AppState: ObservableObject {
             await loadInitialData()
         } catch {
             await api.updateToken("")
-            isCheckingSession = false
             authError = error.localizedDescription
         }
     }
@@ -243,6 +265,9 @@ final class AppState: ObservableObject {
         PersistenceStore.clearLibraryCaches()
         PersistenceStore.clearLikedExternalTracks()
         PersistenceStore.clearWaveHistory()
+        ListeningStatsStore.shared.reset()
+        UserDefaults.standard.removeObject(forKey: "aether_search_history_v1")
+        settings.hiddenPlaylistIDs.removeAll()
         await api.updateToken("")
 
         // Clear WebView OAuth cookies so switching accounts actually prompts for login
@@ -263,6 +288,9 @@ final class AppState: ObservableObject {
         stationInfo = nil
         wheelItems = []
         stations = []
+        newReleases = []
+        chartTracks = []
+        exploreError = nil
         showFullPlayer = false
         showSettings = false
         showOnboarding = false
@@ -277,8 +305,56 @@ final class AppState: ObservableObject {
     func loadInitialData() async {
         async let homeTask: Void = refreshHome()
         async let libTask: Void = refreshLibrary()
+        async let exploreTask: Void = refreshExplore()
         async let censorTask: Void = loadCensorBypassList()
-        _ = await (homeTask, libTask, censorTask)
+        _ = await (homeTask, libTask, exploreTask, censorTask)
+    }
+
+    func refreshExplore(region: YMChartRegion? = nil) async {
+        if isLoadingExplore && region == nil { return }
+        let targetRegion = region ?? chartRegion
+        chartRegion = targetRegion
+        chartGeneration &+= 1
+        let myChartGen = chartGeneration
+        isLoadingExplore = true
+        exploreError = nil
+        defer {
+            if myChartGen == chartGeneration {
+                isLoadingExplore = false
+            }
+        }
+
+        async let releasesReq: [YMNewRelease]? = try? api.newReleases()
+        async let chartReq: [YMChartTrackItem]? = try? api.chart(region: targetRegion)
+
+        let (releases, chart) = await (releasesReq, chartReq)
+        if let releases, !releases.isEmpty {
+            self.newReleases = releases
+        }
+        if myChartGen == chartGeneration, let chart, !chart.isEmpty {
+            self.chartTracks = chart
+        }
+        if self.newReleases.isEmpty && self.chartTracks.isEmpty {
+            self.exploreError = "Не удалось загрузить новинки и тренды. Проверь интернет."
+        }
+    }
+
+    func switchChartRegion(_ region: YMChartRegion) async {
+        chartRegion = region
+        chartGeneration &+= 1
+        let myChartGen = chartGeneration
+        isLoadingExplore = true
+        defer {
+            if myChartGen == chartGeneration {
+                isLoadingExplore = false
+            }
+        }
+        if let chart = try? await api.chart(region: region), !chart.isEmpty {
+            guard myChartGen == chartGeneration else { return }
+            self.chartTracks = chart
+        } else if myChartGen == chartGeneration {
+            showToast("Не удалось загрузить чарт")
+        }
     }
 
     func loadCensorBypassList() async {
@@ -591,6 +667,8 @@ final class AppState: ObservableObject {
         }
 
         batchDownloadTask?.cancel()
+        batchDownloadGeneration &+= 1
+        let myBatchGen = batchDownloadGeneration
         let total = pending.count
         batchDownloadProgress = BatchDownloadProgress(label: label, completed: 0, total: total)
 
@@ -599,29 +677,30 @@ final class AppState: ObservableObject {
             var saved = 0
             var processed = 0
             for track in pending {
-                if Task.isCancelled { break }
+                if Task.isCancelled || self.batchDownloadGeneration != myBatchGen { break }
                 let key = track.baseId
                 self.downloadingTrackIDs.insert(key)
                 do {
                     try await self.player.downloadTrackForOffline(track)
-                    if !Task.isCancelled {
-                        self.downloadedTrackIDs.insert(key)
-                        self.downloadedTracks.removeAll { $0.baseId == key }
-                        self.downloadedTracks.insert(track, at: 0)
-                        PersistenceStore.saveDownloadedTracks(self.downloadedTracks)
-                        saved += 1
-                    }
+                    // Always register an already-written file so it never becomes an orphan on disk
+                    self.downloadedTrackIDs.insert(key)
+                    self.downloadedTracks.removeAll { $0.baseId == key }
+                    self.downloadedTracks.insert(track, at: 0)
+                    PersistenceStore.saveDownloadedTracks(self.downloadedTracks)
+                    saved += 1
                 } catch {
                     // Continue with remaining tracks
                 }
-                self.downloadingTrackIDs.remove(key)
+                if self.batchDownloadGeneration == myBatchGen {
+                    self.downloadingTrackIDs.remove(key)
+                }
                 processed += 1
-                if !Task.isCancelled {
+                if !Task.isCancelled && self.batchDownloadGeneration == myBatchGen {
                     self.batchDownloadProgress = BatchDownloadProgress(label: label, completed: processed, total: total)
                 }
             }
             PersistenceStore.saveDownloadedTracks(self.downloadedTracks)
-            if !Task.isCancelled {
+            if !Task.isCancelled && self.batchDownloadGeneration == myBatchGen {
                 self.batchDownloadProgress = nil
                 self.showToast("Скачано \(saved) из \(total)")
             }

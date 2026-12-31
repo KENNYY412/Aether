@@ -1,6 +1,8 @@
 import Combine
 import Foundation
+import ImageIO
 import SwiftUI
+import UIKit
 
 @MainActor
 final class SettingsStore: ObservableObject {
@@ -26,6 +28,10 @@ final class SettingsStore: ObservableObject {
         static let autoDownloadLikedTracks = "aether_auto_download_liked_v1"
         static let hasCompletedOnboarding = "aether_onboarding_completed_v1"
         static let geniusTokenBackup = "aether_genius_token_backup_v1"
+        static let backgroundMode = "aether_background_mode_v1"
+        static let backgroundPreset = "aether_background_preset_v1"
+        static let backgroundBlurRadius = "aether_background_blur_v1"
+        static let backgroundDimOpacity = "aether_background_dim_v1"
     }
 
     @Published var audioQuality: YMAudioQuality {
@@ -97,7 +103,48 @@ final class SettingsStore: ObservableObject {
         didSet { defaults.set(hasCompletedOnboarding, forKey: Keys.hasCompletedOnboarding) }
     }
 
+    @Published var backgroundMode: AppBackgroundMode {
+        didSet { defaults.set(backgroundMode.rawValue, forKey: Keys.backgroundMode) }
+    }
+
+    @Published var backgroundPreset: AppBackgroundPreset {
+        didSet { defaults.set(backgroundPreset.rawValue, forKey: Keys.backgroundPreset) }
+    }
+
+    @Published var backgroundBlurRadius: Double {
+        didSet { defaults.set(backgroundBlurRadius, forKey: Keys.backgroundBlurRadius) }
+    }
+
+    @Published var backgroundDimOpacity: Double {
+        didSet { defaults.set(backgroundDimOpacity, forKey: Keys.backgroundDimOpacity) }
+    }
+
+    @Published private(set) var customBackgroundImage: UIImage?
+    private var cachedGeniusToken: String?
+
     @Published var hasGeniusToken: Bool
+
+    var hasCustomBackground: Bool {
+        switch backgroundMode {
+        case .oled: return false
+        case .preset: return true
+        case .photo: return customBackgroundImage != nil
+        }
+    }
+
+    var surfaceFill: Color {
+        if hasCustomBackground {
+            return Color(hex: 0x111116).opacity(0.68)
+        }
+        return Theme.surface
+    }
+
+    var surfaceBorder: Color {
+        if accentTheme == .yinYang {
+            return Color.white.opacity(hasCustomBackground ? 0.22 : 0.16)
+        }
+        return hasCustomBackground ? Color.white.opacity(0.13) : Theme.line
+    }
 
     static let cacheLimitOptions: [Int] = [100, 250, 500, 1000, 2000]
     static let speedOptions: [Float] = [0.5, 0.75, 0.85, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0]
@@ -180,12 +227,95 @@ final class SettingsStore: ObservableObject {
         self.autoDownloadLikedTracks = defaults.bool(forKey: Keys.autoDownloadLikedTracks)
         self.hasCompletedOnboarding = defaults.bool(forKey: Keys.hasCompletedOnboarding)
 
+        let bgModeRaw = defaults.string(forKey: Keys.backgroundMode) ?? AppBackgroundMode.oled.rawValue
+        self.backgroundMode = AppBackgroundMode(rawValue: bgModeRaw) ?? .oled
+
+        let bgPresetRaw = defaults.string(forKey: Keys.backgroundPreset) ?? AppBackgroundPreset.yinYang.rawValue
+        self.backgroundPreset = AppBackgroundPreset(rawValue: bgPresetRaw) ?? .yinYang
+
+        if defaults.object(forKey: Keys.backgroundBlurRadius) == nil {
+            self.backgroundBlurRadius = 18.0
+        } else {
+            self.backgroundBlurRadius = max(0, min(45, defaults.double(forKey: Keys.backgroundBlurRadius)))
+        }
+
+        if defaults.object(forKey: Keys.backgroundDimOpacity) == nil {
+            self.backgroundDimOpacity = 0.62
+        } else {
+            self.backgroundDimOpacity = max(0.20, min(0.90, defaults.double(forKey: Keys.backgroundDimOpacity)))
+        }
+
+        if let bgData = try? Data(contentsOf: Self.customBackgroundFileURL),
+           let loadedImg = UIImage(data: bgData) {
+            self.customBackgroundImage = loadedImg
+        } else {
+            self.customBackgroundImage = nil
+            if self.backgroundMode == .photo {
+                self.backgroundMode = .oled
+            }
+        }
+
         let restored = Self.loadGeniusTokenFromAnyStore(defaults: defaults)
         if let restored, !restored.isEmpty {
             Self.persistGeniusTokenToAllStores(restored, defaults: defaults)
+            self.cachedGeniusToken = restored
             self.hasGeniusToken = true
         } else {
+            self.cachedGeniusToken = nil
             self.hasGeniusToken = false
+        }
+    }
+
+    private static var customBackgroundFileURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = appSupport.appendingPathComponent("Aether", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("custom_background.jpg")
+    }
+
+    func saveCustomBackgroundImageData(_ rawData: Data) async -> Bool {
+        let targetURL = Self.customBackgroundFileURL
+        let result: UIImage? = await Task.detached(priority: .userInitiated) {
+            // Downsample directly from compressed bytes via ImageIO so 48MP HEIC/JPEG photos
+            // never decode into a ~200MB full-resolution bitmap (prevents iOS Jetsam OOM).
+            guard let source = CGImageSourceCreateWithData(rawData as CFData, nil) else { return nil }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1200
+            ]
+            guard let cgThumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                return nil
+            }
+            let resized = UIImage(cgImage: cgThumb)
+            guard let jpeg = resized.jpegData(compressionQuality: 0.84) else { return nil }
+            do {
+                try jpeg.write(to: targetURL, options: .atomic)
+                var urlForBackup = targetURL
+                var resourceValues = URLResourceValues()
+                resourceValues.isExcludedFromBackup = true
+                try? urlForBackup.setResourceValues(resourceValues)
+                return resized
+            } catch {
+                return nil
+            }
+        }.value
+
+        if let result {
+            self.customBackgroundImage = result
+            self.backgroundMode = .photo
+            return true
+        }
+        return false
+    }
+
+    func clearCustomBackgroundPhoto() {
+        try? FileManager.default.removeItem(at: Self.customBackgroundFileURL)
+        customBackgroundImage = nil
+        if backgroundMode == .photo {
+            backgroundMode = .oled
         }
     }
 
@@ -217,17 +347,24 @@ final class SettingsStore: ObservableObject {
     private static func persistGeniusTokenToAllStores(_ token: String, defaults: UserDefaults) {
         KeychainStore.save(token, for: .geniusAccessToken)
         defaults.set(token, forKey: Keys.geniusTokenBackup)
-        defaults.synchronize()
-        try? token.write(to: geniusTokenFileURL, atomically: true, encoding: .utf8)
+        var fileURL = geniusTokenFileURL
+        try? token.write(to: fileURL, atomically: true, encoding: .utf8)
+        var rv = URLResourceValues()
+        rv.isExcludedFromBackup = true
+        try? fileURL.setResourceValues(rv)
     }
 
     var geniusToken: String? {
+        if let cachedGeniusToken, !cachedGeniusToken.isEmpty {
+            return cachedGeniusToken
+        }
         guard let token = Self.loadGeniusTokenFromAnyStore(defaults: defaults) else { return nil }
+        cachedGeniusToken = token
         return token
     }
 
     var geniusTokenHint: String? {
-        guard let token = geniusToken, token.count >= 4 else { return nil }
+        guard let token = cachedGeniusToken, token.count >= 4 else { return nil }
         return "••••\(token.suffix(4))"
     }
 
@@ -237,6 +374,7 @@ final class SettingsStore: ObservableObject {
             clearGeniusToken()
         } else {
             Self.persistGeniusTokenToAllStores(cleaned, defaults: defaults)
+            cachedGeniusToken = cleaned
             hasGeniusToken = true
         }
     }
@@ -245,6 +383,7 @@ final class SettingsStore: ObservableObject {
         KeychainStore.delete(.geniusAccessToken)
         defaults.removeObject(forKey: Keys.geniusTokenBackup)
         try? FileManager.default.removeItem(at: Self.geniusTokenFileURL)
+        cachedGeniusToken = nil
         hasGeniusToken = false
     }
 

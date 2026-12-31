@@ -25,15 +25,46 @@ struct HomeView: View {
 
                         topHeader
 
-                        ForEach(settings.homeWidgets.filter(\.isEnabled)) { widget in
-                            widgetView(for: widget.kind)
+                        let enabledWidgets = settings.homeWidgets.filter(\.isEnabled)
+                        if enabledWidgets.isEmpty {
+                            VStack(spacing: 12) {
+                                Image(systemName: "square.grid.2x2")
+                                    .font(.system(size: 36))
+                                    .foregroundStyle(Theme.foregroundFaint)
+                                Text("Все виджеты скрыты")
+                                    .font(.headline)
+                                    .foregroundStyle(Theme.foreground)
+                                Text("Включи нужные блоки, чтобы настроить Главную под себя.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.foregroundDim)
+                                    .multilineTextAlignment(.center)
+                                Button {
+                                    showCustomizeSheet = true
+                                } label: {
+                                    Text("Настроить главный экран")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(settings.accentForegroundColor)
+                                        .padding(.horizontal, 18)
+                                        .padding(.vertical, 10)
+                                        .background(settings.accentColor)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.top, 4)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 48)
+                        } else {
+                            ForEach(enabledWidgets) { widget in
+                                widgetView(for: widget.kind)
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 6)
                     .padding(.bottom, 28)
                 }
-                .background(Theme.background.ignoresSafeArea())
+                .aetherBackground(isActive: appState.selectedTab == .home)
                 .toolbar(.hidden, for: .navigationBar)
                 .refreshable {
                     await appState.refreshHome()
@@ -172,7 +203,13 @@ struct HomeView: View {
                 subtitle: player.isStartingWave ? "Подбираем свежие треки..." : waveSubtitle,
                 isWavePlaying: isMyWaveActive && player.isPlaying,
                 isLoading: player.isStartingWave || (isMyWaveActive && player.isLoadingTrack),
-                isVisible: appState.selectedTab == .home && !appState.showFullPlayer,
+                isVisible: appState.selectedTab == .home
+                    && path.isEmpty
+                    && !appState.showFullPlayer
+                    && !appState.showSettings
+                    && !showWaveSettings
+                    && !showCustomizeSheet
+                    && !appState.showOnboarding,
                 onPlayToggle: {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     if player.isStartingWave { return }
@@ -367,34 +404,36 @@ struct HomeView: View {
 
     // MARK: - 3. Editorial Carousel ("Для тебя")
 
+    @ViewBuilder
     private var wheelSection: some View {
         let nonWave = appState.wheelItems.filter { $0.kind != "wave" }
-        let itemsToShow = nonWave.isEmpty ? appState.wheelItems : nonWave
-        return VStack(alignment: .leading, spacing: 12) {
-            SectionHeaderView(title: "Для тебя")
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
-                    ForEach(itemsToShow) { item in
-                        Button {
-                            handleWheelTap(item)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 7) {
-                                CachedAsyncImage(urlString: item.coverURL, cornerRadius: 14)
-                                    .frame(width: 140, height: 140)
-                                Text(item.name)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Theme.foreground)
-                                    .lineLimit(1)
-                                if let desc = item.description, !desc.isEmpty {
-                                    Text(desc)
-                                        .font(.caption)
-                                        .foregroundStyle(Theme.foregroundDim)
+        if !nonWave.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                SectionHeaderView(title: "Для тебя")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        ForEach(nonWave) { item in
+                            Button {
+                                handleWheelTap(item)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 7) {
+                                    CachedAsyncImage(urlString: item.coverURL, cornerRadius: 14)
+                                        .frame(width: 140, height: 140)
+                                    Text(item.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(Theme.foreground)
                                         .lineLimit(1)
+                                    if let desc = item.description, !desc.isEmpty {
+                                        Text(desc)
+                                            .font(.caption)
+                                            .foregroundStyle(Theme.foregroundDim)
+                                            .lineLimit(1)
+                                    }
                                 }
+                                .frame(width: 140, alignment: .leading)
                             }
-                            .frame(width: 140, alignment: .leading)
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }

@@ -22,6 +22,8 @@ struct YaMusicLiteApp: App {
                 .onChange(of: scenePhase) { newPhase in
                     if newPhase == .background || newPhase == .inactive {
                         appState.player.persistSession()
+                    } else if newPhase == .active {
+                        appState.player.reconcileSleepTimerOnForeground()
                     }
                 }
         }

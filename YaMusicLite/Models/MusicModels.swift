@@ -241,6 +241,7 @@ struct YMTrackInfo: Sendable {
 
 enum YMWaveVisualStyle: String, CaseIterable, Codable, Identifiable, Sendable {
     case orb
+    case yinYang
     case aurora
     case bar
 
@@ -249,6 +250,7 @@ enum YMWaveVisualStyle: String, CaseIterable, Codable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .orb: return "Сфера (OLED)"
+        case .yinYang: return "Инь и Янь"
         case .aurora: return "Поток (Mashiro)"
         case .bar: return "Компактная волна"
         }
@@ -257,6 +259,7 @@ enum YMWaveVisualStyle: String, CaseIterable, Codable, Identifiable, Sendable {
     var subtitle: String {
         switch self {
         case .orb: return "Светящийся орб по центру экрана"
+        case .yinYang: return "Живой контрастный баланс тьмы и света"
         case .aurora: return "Широкая карточка с живой волной"
         case .bar: return "Строгая горизонтальная полоса"
         }
@@ -264,38 +267,174 @@ enum YMWaveVisualStyle: String, CaseIterable, Codable, Identifiable, Sendable {
 }
 
 enum YMAccentTheme: String, CaseIterable, Codable, Identifiable, Sendable {
+    case violet
+    case yinYang
     case gold
     case crimson
-    case monochrome
-    case violet
     case emerald
+    case cyberIce
+    case sakura
+    case amberSunset
+    case acidLime
+    case monochrome
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .violet: return "Aether Фиолетовый"
+        case .yinYang: return "Инь и Янь"
         case .gold: return "Золотой"
         case .crimson: return "Алый"
-        case .monochrome: return "Чистый Белый"
-        case .violet: return "Aether Фиолетовый"
         case .emerald: return "Изумрудный"
+        case .cyberIce: return "Ледяной Неон"
+        case .sakura: return "Сакура"
+        case .amberSunset: return "Закат"
+        case .acidLime: return "Кислотный Лайм"
+        case .monochrome: return "Чистый Белый"
         }
     }
 
     var colorHex: UInt32 {
         switch self {
+        case .violet: return 0xA855F7
+        case .yinYang: return 0xFFFFFF
         case .gold: return 0xFFCC00
         case .crimson: return 0xFA2D48
-        case .monochrome: return 0xF5F5F7
-        case .violet: return 0xA855F7
         case .emerald: return 0x22C55E
+        case .cyberIce: return 0x38BDF8
+        case .sakura: return 0xF472B6
+        case .amberSunset: return 0xFB923C
+        case .acidLime: return 0xA3E635
+        case .monochrome: return 0xF5F5F7
         }
+    }
+
+    var secondaryColorHex: UInt32 {
+        switch self {
+        case .violet: return 0x6D28D9
+        case .yinYang: return 0x09090B
+        case .gold: return 0xB45309
+        case .crimson: return 0x9F1239
+        case .emerald: return 0x047857
+        case .cyberIce: return 0x0284C7
+        case .sakura: return 0xBE185D
+        case .amberSunset: return 0xC2410C
+        case .acidLime: return 0x4D7C0F
+        case .monochrome: return 0x71717A
+        }
+    }
+
+    var isDualTone: Bool {
+        self == .yinYang
     }
 
     var usesDarkForeground: Bool {
         switch self {
-        case .gold, .monochrome, .emerald: return true
-        case .crimson, .violet: return false
+        case .yinYang, .gold, .monochrome, .emerald, .cyberIce, .acidLime: return true
+        case .crimson, .violet, .sakura, .amberSunset: return false
+        }
+    }
+}
+
+enum AppBackgroundMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    case oled
+    case preset
+    case photo
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .oled: return "OLED Чёрный"
+        case .preset: return "Атмосфера"
+        case .photo: return "Своё фото"
+        }
+    }
+}
+
+enum AppBackgroundPreset: String, CaseIterable, Codable, Identifiable, Sendable {
+    case yinYang
+    case dynamicArtwork
+    case midnightViolet
+    case aurora
+    case neonTokyo
+    case warmVinyl
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .yinYang: return "Инь и Янь"
+        case .dynamicArtwork: return "Обложка трека"
+        case .midnightViolet: return "Ночной Aether"
+        case .aurora: return "Северное сияние"
+        case .neonTokyo: return "Неоновый Токио"
+        case .warmVinyl: return "Тёплый винил"
+        }
+    }
+
+    var previewColors: [UInt32] {
+        switch self {
+        case .yinYang: return [0xE5E5EA, 0x26262B, 0x050507]
+        case .dynamicArtwork: return [0xA855F7, 0xEC4899, 0x0F172A]
+        case .midnightViolet: return [0x4C1D95, 0x1E1B4B, 0x050507]
+        case .aurora: return [0x065F46, 0x1E3A8A, 0x050507]
+        case .neonTokyo: return [0x831843, 0x0E7490, 0x090910]
+        case .warmVinyl: return [0x92400E, 0x451A03, 0x080706]
+        }
+    }
+}
+
+struct YMNewRelease: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let title: String
+    let artistNames: String
+    let coverURL: String?
+    let year: Int64?
+    let releaseDate: String?
+    let releaseType: String?
+    let isPersonal: Bool
+
+    var typeBadge: String? {
+        guard let raw = releaseType?.lowercased(), !raw.isEmpty else { return nil }
+        switch raw {
+        case "single": return "Сингл"
+        case "album": return "Альбом"
+        case "compilation": return "Сборник"
+        case "ep": return "EP"
+        default: return nil
+        }
+    }
+}
+
+struct YMChartTrackItem: Identifiable, Hashable, Sendable {
+    let position: Int
+    let progress: String // "up", "down", "same", "new"
+    let shift: Int
+    let listeners: Int64?
+    let track: YMTrack
+
+    var id: String { "\(position)_\(track.id)" }
+}
+
+enum YMChartRegion: String, CaseIterable, Identifiable, Sendable {
+    case russia
+    case world
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .russia: return "Россия"
+        case .world: return "Мир"
+        }
+    }
+
+    var apiPath: String {
+        switch self {
+        case .russia: return "/landing3/chart"
+        case .world: return "/landing3/chart/world"
         }
     }
 }

@@ -73,16 +73,19 @@ struct LyricsSheetView: View {
         .preferredColorScheme(.dark)
         .tint(settings.accentColor)
         .task(id: "\(activeTrack.id)_\(lyricsSource.rawValue)") {
-            await loadLyrics(for: activeTrack, source: lyricsSource)
             if activeTab == .genius {
-                await loadGenius(for: activeTrack)
+                async let lyrTask: Void = loadLyrics(for: activeTrack, source: lyricsSource)
+                async let genTask: Void = loadGenius(for: activeTrack)
+                _ = await (lyrTask, genTask)
+            } else {
+                await loadLyrics(for: activeTrack, source: lyricsSource)
             }
         }
         .onChange(of: activeTrack.id) { _ in
             lyricsSource = .auto
             geniusSong = nil
             geniusError = nil
-            isLoadingGenius = false
+            isLoadingGenius = (activeTab == .genius)
         }
         .onChange(of: activeTab) { newTab in
             if newTab == .genius && geniusSong == nil && !isLoadingGenius {
@@ -132,6 +135,7 @@ struct LyricsSheetView: View {
                     lyrics: lyrics,
                     progress: player.progress,
                     accentColor: settings.accentColor,
+                    accentForegroundColor: settings.accentForegroundColor,
                     onSeek: { seconds in
                         player.seek(to: seconds)
                     }
@@ -146,6 +150,15 @@ struct LyricsSheetView: View {
                         .foregroundStyle(Theme.foregroundDim)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
+                    Button {
+                        Task { await loadLyrics() }
+                    } label: {
+                        Label("Повторить", systemImage: "arrow.clockwise")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(settings.accentColor)
+                            .padding(.top, 4)
+                    }
+                    .buttonStyle(.plain)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -390,6 +403,7 @@ private struct SyncedLyricsScrollView: View {
     let lyrics: YMLyrics
     @ObservedObject var progress: PlaybackProgress
     let accentColor: Color
+    let accentForegroundColor: Color
     let onSeek: (Double) -> Void
 
     @State private var isAutoScrollPaused = false
@@ -508,7 +522,7 @@ private struct SyncedLyricsScrollView: View {
                     } label: {
                         Label("К текущей", systemImage: "arrow.uturn.down")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(accentForegroundColor)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .background(accentColor)

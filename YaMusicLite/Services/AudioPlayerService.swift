@@ -77,6 +77,9 @@ final class AudioPlayerService: ObservableObject {
     private var routeChangeObserver: NSObjectProtocol?
     private var itemStatusCancellable: AnyCancellable?
     private var loadGeneration: UInt64 = 0
+    private var seekGeneration: UInt64 = 0
+    private var startingWaveStationId: String? = nil
+    private var pendingCrossfadeRevertIndex: Int? = nil
     private var wasPlayingBeforeInterruption = false
     private var isSeeking = false
     private var pendingSeekTime: Double = 0
@@ -260,6 +263,11 @@ final class AudioPlayerService: ObservableObject {
         timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak player] time in
             Task { @MainActor [weak self, weak player] in
                 guard let self, let player, player === self.avPlayer, !self.isSeeking, !self.isLoadingTrack else { return }
+                if let end = self.sleepTimerEndDate, Date() >= end {
+                    self.cancelSleepTimer()
+                    self.pause()
+                    return
+                }
                 let secs = time.seconds
                 if secs.isFinite && secs >= 0 {
                     self.progress.currentTime = secs
@@ -361,8 +369,10 @@ final class AudioPlayerService: ObservableObject {
                 guard let self, let typeVal, let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
                 switch type {
                 case .began:
-                    self.wasPlayingBeforeInterruption = self.isPlaying
-                    self.cancelCrossfade()
+                    if self.isPlaying {
+                        self.wasPlayingBeforeInterruption = true
+                    }
+                    self.cancelCrossfade(restoreVolume: false)
                     self.avPlayer.pause()
                     self.isPlaying = false
                     self.updateNowPlayingInfo()
@@ -609,27 +619,24 @@ final class AudioPlayerService: ObservableObject {
 
     func startWave(station: String = YandexAPIClient.defaultStation, name: String = "Моя волна") async {
         // Avoid cancelling and restarting from scratch if user double-taps while the same station is already loading
-        if isStartingWave && stationId == station {
+        if isStartingWave && startingWaveStationId == station {
             return
         }
 
-        loadGeneration &+= 1
+        // Only advance waveGeneration (NOT loadGeneration or isLoadingTrack!) so the currently playing
+        // track keeps its observers intact if the user stays on it or if network fails.
         waveGeneration &+= 1
-        let waveGen = loadGeneration
         let myWaveGen = waveGeneration
-
-        let prevStationId = stationId
-        let prevStationName = stationName
+        let startingLoadGen = loadGeneration
 
         errorMessage = nil
-        stationId = station
-        stationName = name
+        startingWaveStationId = station
         isStartingWave = true
-        isLoadingTrack = true
         waveNeedsRefreshOnResume = false
         defer {
             if myWaveGen == waveGeneration {
                 isStartingWave = false
+                startingWaveStationId = nil
             }
         }
 
@@ -653,11 +660,7 @@ final class AudioPlayerService: ObservableObject {
                     sessionId: sessionId,
                     queue: delivered
                 )
-                guard waveGen == loadGeneration else {
-                    if myWaveGen == waveGeneration {
-                        stationId = prevStationId
-                        stationName = prevStationName
-                    }
+                guard myWaveGen == waveGeneration, startingLoadGen == loadGeneration else {
                     return
                 }
                 if let sid = response.radioSessionId, !sid.isEmpty {
@@ -684,6 +687,10 @@ final class AudioPlayerService: ObservableObject {
                 if sessionId == nil { break }
             }
 
+            guard myWaveGen == waveGeneration, startingLoadGen == loadGeneration else {
+                return
+            }
+
             var chosen = dedupeTracks(fresh)
             if chosen.isEmpty {
                 let playingId = currentTrack?.baseId
@@ -696,9 +703,6 @@ final class AudioPlayerService: ObservableObject {
             }
 
             guard !chosen.isEmpty else {
-                stationId = prevStationId
-                stationName = prevStationName
-                isLoadingTrack = false
                 errorMessage = "Волна не вернула треков. Попробуй еще раз."
                 return
             }
@@ -706,6 +710,7 @@ final class AudioPlayerService: ObservableObject {
             // Only commit wave state AFTER network succeeded so failures never corrupt an active playlist!
             isWave = true
             isStartingWave = false
+            startingWaveStationId = nil
             stationId = station
             stationName = name
             waveSessionId = sessionId
@@ -730,16 +735,9 @@ final class AudioPlayerService: ObservableObject {
             }
             await loadCurrentTrack(autoplay: true, startAt: 0)
         } catch {
-            guard waveGen == loadGeneration else {
-                if myWaveGen == waveGeneration {
-                    stationId = prevStationId
-                    stationName = prevStationName
-                }
+            guard myWaveGen == waveGeneration, startingLoadGen == loadGeneration else {
                 return
             }
-            stationId = prevStationId
-            stationName = prevStationName
-            isLoadingTrack = false
             errorMessage = error.localizedDescription
         }
     }
@@ -753,6 +751,7 @@ final class AudioPlayerService: ObservableObject {
     }
 
     func play() {
+        reconcileSleepTimerOnForeground()
         if isWave && waveNeedsRefreshOnResume {
             waveNeedsRefreshOnResume = false
             let st = stationId
@@ -789,7 +788,7 @@ final class AudioPlayerService: ObservableObject {
 
     func pause() {
         flushListeningStats()
-        cancelCrossfade()
+        cancelCrossfade(restoreVolume: false)
         avPlayer.pause()
         isPlaying = false
         persistSession()
@@ -836,6 +835,17 @@ final class AudioPlayerService: ObservableObject {
 
     func seek(to seconds: Double) {
         guard seconds.isFinite else { return }
+        // If user scrubs Track A while Track B was pre-fetching for crossfade, abort the pre-fetch
+        // and stay on Track A instead of pausing on Track B when its stream resolves.
+        if let revertIdx = pendingCrossfadeRevertIndex, isCrossfading, isLoadingTrack {
+            pendingCrossfadeRevertIndex = nil
+            loadGeneration &+= 1
+            if revertIdx >= 0, revertIdx < queue.count {
+                currentIndex = revertIdx
+            }
+            isLoadingTrack = false
+            isCrossfading = false
+        }
         cancelCrossfade()
         let maxDur = max(progress.duration, currentTrack?.durationSeconds ?? 1, 1)
         let clamped = max(0, min(seconds, maxDur))
@@ -847,23 +857,33 @@ final class AudioPlayerService: ObservableObject {
         }
 
         isSeeking = true
+        seekGeneration &+= 1
+        let mySeekGen = seekGeneration
         let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
-        avPlayer.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+        avPlayer.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.isSeeking = false
-                self.updateNowPlayingInfo()
+                guard let self, self.seekGeneration == mySeekGen else { return }
+                if finished {
+                    self.isSeeking = false
+                    self.updateNowPlayingInfo()
+                }
             }
         }
     }
 
     func next(autoFinished: Bool = false, withCrossfade: Bool = false, skipWaveFeedback: Bool = false) async {
         if autoFinished && repeatMode == .one {
+            flushListeningStats()
+            statsPlayRecorded = false
+            statsAccumulatedSeconds = 0
             isCrossfading = false
             seek(to: 0)
             play()
             return
         }
+
+        let startLoadGen = loadGeneration
+        let startWaveGen = waveGeneration
 
         if isWave, !skipWaveFeedback, let current = currentTrack, !current.isExternal {
             let played = progress.currentTime
@@ -885,16 +905,22 @@ final class AudioPlayerService: ObservableObject {
 
         if isWave && currentIndex >= queue.count - 2 {
             await extendWave()
+            // Abort if user started another playlist/album or already skipped while extendWave() was in flight
+            guard loadGeneration == startLoadGen, waveGeneration == startWaveGen else { return }
         }
 
         if currentIndex + 1 < queue.count {
+            let prevIndex = currentIndex
             currentIndex += 1
+            pendingCrossfadeRevertIndex = withCrossfade ? prevIndex : nil
             await loadCurrentTrack(autoplay: true, startAt: 0, useCrossfade: withCrossfade)
             return
         }
 
         if !queue.isEmpty && repeatMode == .all {
+            let prevIndex = currentIndex
             currentIndex = 0
+            pendingCrossfadeRevertIndex = withCrossfade ? prevIndex : nil
             await loadCurrentTrack(autoplay: true, startAt: 0, useCrossfade: withCrossfade)
             return
         }
@@ -1067,12 +1093,17 @@ final class AudioPlayerService: ObservableObject {
             "X-Yandex-Music-Client": YandexAPIClient.musicClientHeader,
             "User-Agent": "Yandex-Music-API"
         ]
-        _ = try await AudioDiskCache.shared.downloadToPermanentStorage(
-            from: info.url,
-            trackId: track.id,
-            codec: info.codec,
-            headers: headers
-        )
+        do {
+            _ = try await AudioDiskCache.shared.downloadToPermanentStorage(
+                from: info.url,
+                trackId: track.id,
+                codec: info.codec,
+                headers: headers
+            )
+        } catch {
+            await streamService.invalidateCache(for: track.id)
+            throw error
+        }
     }
 
     func clearStreamCache() async {
@@ -1133,14 +1164,40 @@ final class AudioPlayerService: ObservableObject {
             sleepTimerEndDate = nil
         case .minutes(let mins):
             let seconds = TimeInterval(max(1, mins) * 60)
-            sleepTimerEndDate = Date().addingTimeInterval(seconds)
-            sleepTimerTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                guard let self, !Task.isCancelled else { return }
-                self.sleepTimerEndDate = nil
-                self.sleepTimerOption = .off
-                self.pause()
+            let endDate = Date().addingTimeInterval(seconds)
+            sleepTimerEndDate = endDate
+            scheduleSleepTimerTask(until: endDate)
+        }
+    }
+
+    private func scheduleSleepTimerTask(until endDate: Date) {
+        sleepTimerTask?.cancel()
+        let remaining = endDate.timeIntervalSinceNow
+        guard remaining > 0 else {
+            sleepTimerEndDate = nil
+            sleepTimerOption = .off
+            pause()
+            return
+        }
+        sleepTimerTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.sleepTimerEndDate = nil
+            self.sleepTimerOption = .off
+            self.pause()
+        }
+    }
+
+    /// Reconciles wall-clock sleep timer expiration after device sleep (Mach sleep timers pause while locked).
+    func reconcileSleepTimerOnForeground() {
+        guard case .minutes = sleepTimerOption, let endDate = sleepTimerEndDate else { return }
+        if Date() >= endDate {
+            cancelSleepTimer()
+            if isPlaying {
+                pause()
             }
+        } else {
+            scheduleSleepTimerTask(until: endDate)
         }
     }
 
@@ -1232,7 +1289,8 @@ final class AudioPlayerService: ObservableObject {
         preloadTask?.cancel()
         preloadTask = nil
         if !useCrossfade {
-            cancelCrossfade()
+            pendingCrossfadeRevertIndex = nil
+            cancelCrossfade(restoreVolume: false)
         }
 
         loadGeneration &+= 1
@@ -1263,8 +1321,12 @@ final class AudioPlayerService: ObservableObject {
                 canUseDownloaded = true
             }
             if canUseDownloaded {
+                var knownCensored = false
+                if !track.isExternal {
+                    knownCensored = await CensorBypassService.shared.isKnownCensored(track.id)
+                }
                 guard gen == loadGeneration else { return }
-                isCensorAvailableForCurrent = downloaded.isCensorReplaced
+                isCensorAvailableForCurrent = downloaded.isCensorReplaced || knownCensored
                 let info = YMStreamInfo(
                     trackId: track.id,
                     url: downloaded.url,
@@ -1314,6 +1376,7 @@ final class AudioPlayerService: ObservableObject {
                 if action == .dislike {
                     await self.onDislikeAITrack?(track)
                 }
+                self.errorMessage = "Пропущен ИИ-трек"
                 if self.currentIndex + 1 < self.queue.count || self.isWave {
                     await self.next(autoFinished: false)
                 }
@@ -1448,6 +1511,7 @@ final class AudioPlayerService: ObservableObject {
     ) {
         let configuredFade = (useCrossfade && isCrossfading) ? settings.crossfadeSeconds : 0
         let effectiveAutoplay = (useCrossfade && !isCrossfading) ? false : autoplay
+        pendingCrossfadeRevertIndex = nil
 
         // Compute actual remaining playback time on the outgoing player so crossfade finishes before track end
         var actualFadeDuration: Double = 0
@@ -1603,7 +1667,7 @@ final class AudioPlayerService: ObservableObject {
         }
     }
 
-    private func cancelCrossfade() {
+    private func cancelCrossfade(restoreVolume: Bool = true) {
         crossfadeTask?.cancel()
         crossfadeTask = nil
         outgoingPlayer?.pause()
@@ -1613,7 +1677,9 @@ final class AudioPlayerService: ObservableObject {
             outgoingExternalTempFileURL = nil
             try? FileManager.default.removeItem(at: outTmp)
         }
-        avPlayer.volume = 1.0
+        if restoreVolume {
+            avPlayer.volume = 1.0
+        }
         isCrossfading = false
     }
 
@@ -1747,6 +1813,7 @@ final class AudioPlayerService: ObservableObject {
     // MARK: - Persistence & Recents
 
     func persistSession() {
+        flushListeningStats()
         guard !queue.isEmpty else { return }
         let maxKeep = 150
         let windowQueue: [YMTrack]

@@ -1,19 +1,19 @@
 import SwiftUI
 
 struct SleepTimerSheetView: View {
+    @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: AudioPlayerService
     @EnvironmentObject private var settings: SettingsStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var customMinutes: Int = 20
     @State private var customMinutesText: String = "20"
+    @FocusState private var isMinutesFocused: Bool
 
-    private var parsedCustomMinutes: Int {
+    private var parsedCustomMinutes: Int? {
         let digits = customMinutesText.filter(\.isNumber)
-        if let val = Int(digits), val > 0 {
-            return min(480, max(1, val))
-        }
-        return customMinutes
+        guard let val = Int(digits), val > 0 else { return nil }
+        return min(480, max(1, val))
     }
 
     var body: some View {
@@ -24,7 +24,7 @@ struct SleepTimerSheetView: View {
                         HStack {
                             Image(systemName: "moon.zzz.fill")
                                 .foregroundStyle(settings.accentColor)
-                            if case .minutes = player.sleepTimerOption, let endDate = player.sleepTimerEndDate {
+                            if case .minutes = player.sleepTimerOption, let endDate = player.sleepTimerEndDate, endDate > Date() {
                                 HStack(spacing: 4) {
                                     Text("Осталось")
                                     Text(endDate, style: .timer)
@@ -40,6 +40,7 @@ struct SleepTimerSheetView: View {
                             Spacer()
                             Button("Сбросить") {
                                 player.cancelSleepTimer()
+                                appState.showToast("Таймер сна сброшен")
                                 dismiss()
                             }
                             .font(.subheadline.weight(.semibold))
@@ -61,6 +62,7 @@ struct SleepTimerSheetView: View {
                         HStack(spacing: 12) {
                             TextField("Минуты", text: $customMinutesText)
                                 .keyboardType(.numberPad)
+                                .focused($isMinutesFocused)
                                 .font(.title3.weight(.bold).monospacedDigit())
                                 .foregroundStyle(Theme.foreground)
                                 .padding(.horizontal, 12)
@@ -105,19 +107,27 @@ struct SleepTimerSheetView: View {
                         }
 
                         Button {
-                            let mins = parsedCustomMinutes
+                            guard let mins = parsedCustomMinutes else { return }
+                            isMinutesFocused = false
                             player.setSleepTimer(.minutes(mins))
+                            appState.showToast("Таймер сна: \(mins) мин")
                             dismiss()
                         } label: {
-                            let mins = parsedCustomMinutes
-                            Text("Установить на \(mins) \(YMTimeFormat.plural(mins, one: "минуту", few: "минуты", many: "минут"))")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(settings.accentForegroundColor)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 11)
-                                .background(settings.accentColor)
-                                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
+                            Group {
+                                if let mins = parsedCustomMinutes {
+                                    Text("Установить на \(mins) \(YMTimeFormat.plural(mins, one: "минуту", few: "минуты", many: "минут"))")
+                                } else {
+                                    Text("Введи количество минут")
+                                }
+                            }
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(parsedCustomMinutes != nil ? settings.accentForegroundColor : Theme.foregroundDim)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(parsedCustomMinutes != nil ? settings.accentColor : Theme.surface2)
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
                         }
+                        .disabled(parsedCustomMinutes == nil)
                         .buttonStyle(.plain)
                     }
                     .padding(.vertical, 4)
@@ -133,6 +143,13 @@ struct SleepTimerSheetView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть") { dismiss() }
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Готово") {
+                        isMinutesFocused = false
+                    }
+                    .fontWeight(.semibold)
+                }
             }
         }
         .presentationDetents([.medium, .large])
@@ -144,6 +161,14 @@ struct SleepTimerSheetView: View {
         let isSelected = isMatching(option)
         return Button {
             player.setSleepTimer(option)
+            switch option {
+            case .endOfTrack:
+                appState.showToast("Пауза в конце трека")
+            case .minutes(let mins):
+                appState.showToast("Таймер сна: \(mins) мин")
+            case .off:
+                break
+            }
             dismiss()
         } label: {
             HStack {

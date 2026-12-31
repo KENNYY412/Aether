@@ -917,6 +917,140 @@ actor YandexAPIClient {
         )
     }
 
+    // MARK: - Explore: Personalized New Releases & Trends (Chart)
+
+    func newReleases() async throws -> [YMNewRelease] {
+        var resultList: [YMNewRelease] = []
+        var seenIds: Set<String> = []
+
+        func appendRelease(_ item: YMNewRelease) {
+            if seenIds.insert(item.id).inserted {
+                resultList.append(item)
+            }
+        }
+
+        // 1. Personalized new releases from user's /feed (favorite artists & taste events)
+        if let feed = try? await getResult(path: "/feed") {
+            var allEvents: [JSONValue] = []
+            if let topEvents = feed["events"]?.arrayValue {
+                allEvents.append(contentsOf: topEvents)
+            }
+            for day in feed["days"]?.arrayValue ?? [] {
+                if let dayEvents = day["events"]?.arrayValue {
+                    allEvents.append(contentsOf: dayEvents)
+                }
+            }
+            for event in allEvents {
+                let typeLower = (event["type"]?.strictString ?? "").lowercased()
+                let isReleaseEvent = typeLower.contains("release") || typeLower.contains("album") || typeLower.contains("new")
+                if let albums = event["albums"]?.arrayValue {
+                    for raw in albums {
+                        if let parsed = Self.parseNewRelease(raw, isPersonal: true) {
+                            appendRelease(parsed)
+                        }
+                    }
+                }
+                if isReleaseEvent, let tracks = event["tracks"]?.arrayValue {
+                    for rawTrack in tracks {
+                        if let alb = rawTrack["albums"]?.arrayValue?.first,
+                           let parsed = Self.parseNewRelease(alb, isPersonal: true) {
+                            appendRelease(parsed)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Personalized landing3 new-releases block
+        var fallbackIds: [String] = []
+        if let landing = try? await getResult(path: "/landing3?blocks=new-releases") {
+            for block in landing["blocks"]?.arrayValue ?? [] {
+                for entity in block["entities"]?.arrayValue ?? [] {
+                    let data = entity["data"] ?? entity
+                    let albumObj = data["album"] ?? data
+                    if let parsed = Self.parseNewRelease(albumObj, isPersonal: false) {
+                        appendRelease(parsed)
+                    } else if let id = albumObj["id"]?.stringValue, !id.isEmpty {
+                        fallbackIds.append(id)
+                    }
+                }
+            }
+        }
+
+        // 3. Direct /landing3/new-releases endpoint (often returns array of album IDs)
+        if resultList.count < 16, let direct = try? await getResult(path: "/landing3/new-releases") {
+            for raw in direct["newReleases"]?.arrayValue ?? [] {
+                if let parsed = Self.parseNewRelease(raw, isPersonal: false), raw["title"]?.strictString != nil {
+                    appendRelease(parsed)
+                } else if let id = raw.stringValue, !id.isEmpty {
+                    fallbackIds.append(id)
+                } else if let id = raw["id"]?.stringValue, !id.isEmpty {
+                    fallbackIds.append(id)
+                }
+            }
+        }
+
+        // 4. Hydrate any bare album IDs in a single /albums batch request
+        let missingIds = fallbackIds.filter { !seenIds.contains($0) }.prefix(36)
+        if !missingIds.isEmpty {
+            let joined = missingIds.joined(separator: ",")
+            if let full = try? await getResult(path: "/albums?album-ids=\(YMURLHelper.encodeQueryComponent(joined))") {
+                for raw in full.arrayValue ?? [] {
+                    if let parsed = Self.parseNewRelease(raw, isPersonal: false) {
+                        appendRelease(parsed)
+                    }
+                }
+            }
+        }
+
+        return resultList
+    }
+
+    func chart(region: YMChartRegion = .russia) async throws -> [YMChartTrackItem] {
+        let result = try await getResult(path: region.apiPath)
+        let chartObj = result["chart"] ?? result
+        let rawTracks = chartObj["tracks"]?.arrayValue ?? []
+        var items: [YMChartTrackItem] = []
+        items.reserveCapacity(rawTracks.count)
+
+        for (idx, wrap) in rawTracks.enumerated() {
+            guard let trackObj = wrap["track"], let track = Self.parseTrack(trackObj) else { continue }
+            let meta = wrap["chart"]
+            let pos = Int(meta?["position"]?.intValue ?? Int64(idx + 1))
+            let progress = meta?["progress"]?.strictString ?? "same"
+            let shift = Int(meta?["shift"]?.intValue ?? 0)
+            let listeners = meta?["listeners"]?.intValue
+            items.append(YMChartTrackItem(
+                position: pos,
+                progress: progress,
+                shift: shift,
+                listeners: listeners,
+                track: track
+            ))
+        }
+        return items
+    }
+
+    static func parseNewRelease(_ v: JSONValue, isPersonal: Bool) -> YMNewRelease? {
+        guard let id = v["id"]?.stringValue, !id.isEmpty else { return nil }
+        guard let title = v["title"]?.strictString, !title.isEmpty else { return nil }
+        let coverURI = v["coverUri"]?.strictString ?? v.string(at: ["cover", "uri"])
+        let artists = (v["artists"]?.arrayValue ?? [])
+            .compactMap { $0["name"]?.strictString }
+            .filter { !$0.isEmpty }
+        let artistNames = artists.isEmpty ? "Исполнитель" : artists.joined(separator: ", ")
+        return YMNewRelease(
+            id: id,
+            title: title,
+            artistNames: artistNames,
+            coverURL: YMURLHelper.coverURL(from: coverURI, size: "600x600"),
+            year: v["year"]?.intValue,
+            releaseDate: v["releaseDate"]?.strictString,
+            releaseType: v["type"]?.strictString,
+            isPersonal: isPersonal
+        )
+    }
+
     // MARK: - Defensive Parsing Helpers
 
     static func parseArtist(_ v: JSONValue) -> YMArtist? {

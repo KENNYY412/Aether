@@ -37,7 +37,8 @@ struct WaveSettingsSheet: View {
                     optionGroup(title: "Характер потока", options: diversityOptions, selection: $selectedDiversity)
                     optionGroup(title: "Язык", options: languageOptions, selection: $selectedLanguage)
 
-                    let shouldStartWave = !player.isWave || !player.isPlaying
+                    let isListeningToMyWave = player.isWave && player.stationId == YandexAPIClient.defaultStation && player.isPlaying
+                    let shouldStartWave = !isListeningToMyWave
                     Button {
                         Task {
                             isSaving = true

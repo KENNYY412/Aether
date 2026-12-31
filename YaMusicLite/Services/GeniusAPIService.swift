@@ -75,7 +75,7 @@ actor GeniusAPIService {
                 best = (pts, hit.id)
             }
         }
-        return best?.id ?? hits.first?.id
+        return best?.id
     }
 
     // MARK: - Song Details + Annotations + Lyrics HTML

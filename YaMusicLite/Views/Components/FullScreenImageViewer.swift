@@ -8,6 +8,7 @@ struct FullScreenImageViewer: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selectedIndex: Int = 0
     @State private var dragOffsetY: CGFloat = 0
+    @State private var isZoomed: Bool = false
 
     var body: some View {
         ZStack {
@@ -27,23 +28,35 @@ struct FullScreenImageViewer: View {
             } else {
                 TabView(selection: $selectedIndex) {
                     ForEach(Array(imageURLs.enumerated()), id: \.offset) { idx, urlStr in
-                        ZoomableCoverPage(urlString: urlStr)
+                        ZoomableCoverPage(urlString: urlStr, isZoomed: $isZoomed)
                             .tag(idx)
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: imageURLs.count > 1 ? .automatic : .never))
+                .onChange(of: selectedIndex) { _ in
+                    isZoomed = false
+                }
                 .offset(y: dragOffsetY)
-                .gesture(
-                    DragGesture(minimumDistance: 16)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 20)
                         .onChanged { value in
-                            if abs(value.translation.height) > abs(value.translation.width) {
+                            guard !isZoomed else { return }
+                            let dx = abs(value.translation.width)
+                            let dy = abs(value.translation.height)
+                            if dy > dx * 1.4 {
                                 dragOffsetY = value.translation.height
                             }
                         }
                         .onEnded { value in
-                            if abs(value.translation.height) > 100 || abs(value.predictedEndTranslation.height) > 220 {
+                            guard !isZoomed else {
+                                dragOffsetY = 0
+                                return
+                            }
+                            let dx = abs(value.translation.width)
+                            let dy = abs(value.translation.height)
+                            if dy > dx * 1.2 && (dy > 100 || abs(value.predictedEndTranslation.height) > 220) {
                                 dismiss()
-                            } else {
+                            } else if dragOffsetY != 0 {
                                 withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                                     dragOffsetY = 0
                                 }
@@ -95,10 +108,13 @@ struct FullScreenImageViewer: View {
 
 private struct ZoomableCoverPage: View {
     let urlString: String
+    @Binding var isZoomed: Bool
 
     @State private var image: UIImage?
     @State private var scale: CGFloat = 1.0
     @State private var lastScale: CGFloat = 1.0
+    @State private var panOffset: CGSize = .zero
+    @State private var lastPanOffset: CGSize = .zero
 
     var body: some View {
         ZStack {
@@ -107,10 +123,12 @@ private struct ZoomableCoverPage: View {
                     .resizable()
                     .scaledToFit()
                     .scaleEffect(scale)
+                    .offset(panOffset)
                     .gesture(
                         MagnificationGesture()
                             .onChanged { val in
                                 scale = max(1.0, min(4.0, lastScale * val))
+                                isZoomed = scale > 1.05
                             }
                             .onEnded { _ in
                                 lastScale = scale
@@ -118,8 +136,25 @@ private struct ZoomableCoverPage: View {
                                     withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
                                         scale = 1.0
                                         lastScale = 1.0
+                                        panOffset = .zero
+                                        lastPanOffset = .zero
+                                        isZoomed = false
                                     }
                                 }
+                            }
+                    )
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 8)
+                            .onChanged { val in
+                                guard scale > 1.05 else { return }
+                                panOffset = CGSize(
+                                    width: lastPanOffset.width + val.translation.width,
+                                    height: lastPanOffset.height + val.translation.height
+                                )
+                            }
+                            .onEnded { _ in
+                                guard scale > 1.05 else { return }
+                                lastPanOffset = panOffset
                             }
                     )
                     .onTapGesture(count: 2) {
@@ -127,9 +162,13 @@ private struct ZoomableCoverPage: View {
                             if scale > 1.1 {
                                 scale = 1.0
                                 lastScale = 1.0
+                                panOffset = .zero
+                                lastPanOffset = .zero
+                                isZoomed = false
                             } else {
                                 scale = 2.2
                                 lastScale = 2.2
+                                isZoomed = true
                             }
                         }
                     }

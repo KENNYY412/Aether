@@ -83,8 +83,11 @@ struct AuthView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
 
                             Button {
-                                if let clip = UIPasteboard.general.string {
-                                    manualToken = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
+                                    manualToken = clip
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                } else {
+                                    appState.showToast("Буфер обмена пуст")
                                 }
                             } label: {
                                 Image(systemName: "doc.on.clipboard")

@@ -92,12 +92,13 @@ struct ExternalPlaylistDetailView: View {
                         .buttonStyle(.plain)
                         .disabled(filteredTracks.isEmpty)
 
+                        let allDownloaded = !filteredTracks.isEmpty && filteredTracks.allSatisfy { appState.isDownloaded($0) }
                         Button {
                             appState.startBatchDownload(filteredTracks, label: playlist.title)
                         } label: {
-                            Image(systemName: "arrow.down.circle")
+                            Image(systemName: allDownloaded ? "checkmark.circle.fill" : "arrow.down.circle")
                                 .font(.system(size: 19, weight: .semibold))
-                                .foregroundStyle(settings.accentColor)
+                                .foregroundStyle(allDownloaded ? Theme.success : settings.accentColor)
                                 .frame(width: 46, height: 44)
                                 .background(Theme.surface2)
                                 .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))

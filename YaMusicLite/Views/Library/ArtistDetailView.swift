@@ -41,11 +41,19 @@ struct ArtistDetailView: View {
                 } else if isExternalArtist {
                     externalArtistContent
                 } else if let errorMessage {
-                    Text(errorMessage)
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.danger)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 40)
+                    VStack(spacing: 12) {
+                        Text(errorMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.danger)
+                            .multilineTextAlignment(.center)
+                        Button("Повторить") {
+                            Task { await load() }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(settings.accentColor)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
                 } else if let detail {
                     // Mashiro-inspired Rich Artist Header Card
                     artistHeader(detail)
@@ -66,6 +74,11 @@ struct ArtistDetailView: View {
                                         track: track,
                                         onTap: {
                                             Task { await player.play(tracks: detail.popularTracks, startIndex: idx) }
+                                        },
+                                        onOpenArtist: { artist in
+                                            if artist.id != detail.id {
+                                                path.append(AppRoute.artist(artist.id, artist.name))
+                                            }
                                         },
                                         onOpenAlbum: { albumId, title in
                                             path.append(AppRoute.album(albumId, title))
@@ -164,7 +177,10 @@ struct ArtistDetailView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 28)
         }
-        .background(Theme.background.ignoresSafeArea())
+        .refreshable {
+            await load()
+        }
+        .aetherBackground()
         .navigationTitle(detail?.name ?? initialName ?? "Артист")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

@@ -275,9 +275,11 @@ actor YandexStreamService {
         guard let xmlURL = URL(string: best.downloadInfoURL) else {
             throw YMAPIError.invalidURL
         }
-        var xmlReq = URLRequest(url: xmlURL)
-        xmlReq.setValue("OAuth \(token)", forHTTPHeaderField: "Authorization")
-        let (xmlData, _) = try await session.data(for: xmlReq)
+        let xmlReq = URLRequest(url: xmlURL)
+        let (xmlData, xmlResponse) = try await session.data(for: xmlReq)
+        if let xmlHTTP = xmlResponse as? HTTPURLResponse, !(200..<300).contains(xmlHTTP.statusCode) {
+            throw YMAPIError.httpStatus(xmlHTTP.statusCode, "CDN вернул ошибку при загрузке потока")
+        }
         guard let xml = String(data: xmlData, encoding: .utf8) else {
             throw YMAPIError.decodingFailed("Некорректный XML CDN")
         }
@@ -329,10 +331,10 @@ actor YandexStreamService {
             return variants.filter { $0.bitrate <= 128 }.max(by: { $0.bitrate < $1.bitrate })
                 ?? variants.min(by: { rank($0) < rank($1) })
         case .normal:
-            return variants.filter { $0.codec.lowercased() != "flac" && $0.bitrate <= 256 }.max(by: { rank($0) < rank($1) })
+            return variants.filter { Self.isLossy($0.codec) && $0.bitrate <= 256 }.max(by: { rank($0) < rank($1) })
                 ?? variants.min(by: { rank($0) < rank($1) })
         case .high:
-            return variants.filter { $0.codec.lowercased() != "flac" }.max(by: { rank($0) < rank($1) })
+            return variants.filter { Self.isLossy($0.codec) }.max(by: { rank($0) < rank($1) })
                 ?? variants.max(by: { rank($0) < rank($1) })
         case .lossless:
             return variants.max(by: { rank($0) < rank($1) })

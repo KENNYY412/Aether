@@ -22,10 +22,18 @@ struct AlbumDetailView: View {
                         .tint(settings.accentColor)
                         .padding(.top, 60)
                 } else if let errorMessage {
-                    Text(errorMessage)
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.danger)
-                        .padding(.top, 40)
+                    VStack(spacing: 12) {
+                        Text(errorMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.danger)
+                            .multilineTextAlignment(.center)
+                        Button("Повторить") {
+                            Task { await load() }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(settings.accentColor)
+                    }
+                    .padding(.top, 40)
                 } else if let detail {
                     VStack(spacing: 12) {
                         CachedAsyncImage(urlString: detail.coverURL, cornerRadius: 16)
@@ -107,7 +115,8 @@ struct AlbumDetailView: View {
                             .buttonStyle(.plain)
                             .disabled(detail.tracks.isEmpty)
 
-                            let allDownloaded = !detail.tracks.isEmpty && detail.tracks.allSatisfy { !$0.available && !$0.isExternal || appState.isDownloaded($0) }
+                            let eligible = detail.tracks.filter { $0.available || $0.isExternal }
+                            let allDownloaded = !eligible.isEmpty && eligible.allSatisfy { appState.isDownloaded($0) }
                             Button {
                                 appState.startBatchDownload(detail.tracks, label: detail.title)
                             } label: {
@@ -165,7 +174,10 @@ struct AlbumDetailView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 24)
         }
-        .background(Theme.background.ignoresSafeArea())
+        .refreshable {
+            await load()
+        }
+        .aetherBackground()
         .navigationTitle(detail?.title ?? initialTitle ?? "Альбом")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

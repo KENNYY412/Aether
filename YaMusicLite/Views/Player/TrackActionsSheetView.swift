@@ -243,7 +243,7 @@ struct TrackActionsSheetView: View {
                                 appState.showToast(prefersOrig ? "Переключено на оригинал Яндекса" : "Включена версия без цензуры")
                             }
                         }
-                    } else if !track.isExternal && !appState.hasUncensoredVersion(track) {
+                    } else if !track.isExternal && !appState.censorBypassTrackIDs.contains(track.baseId) && !appState.censorBypassTrackIDs.contains(track.id) {
                         Divider().overlay(Theme.line)
                         actionRow(icon: "exclamationmark.bubble", title: "Сообщить о цензуре") {
                             dismiss()
@@ -273,6 +273,10 @@ struct TrackActionsSheetView: View {
             .padding(.bottom, 26)
         }
         .background(Theme.background.ignoresSafeArea())
+        .overlay(alignment: .top) {
+            ToastOverlayView(message: appState.toastMessage)
+                .animation(.easeInOut(duration: 0.22), value: appState.toastMessage)
+        }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .preferredColorScheme(.dark)

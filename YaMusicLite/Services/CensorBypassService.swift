@@ -104,12 +104,30 @@ actor CensorBypassService {
         return nowPrefersOriginal
     }
 
+    private var loadTask: Task<Void, Never>?
+
     func ensureLoaded() async {
         if loaded { return }
+
+        if let existing = loadTask {
+            await existing.value
+            return
+        }
 
         if let lastFail = lastFailedAttempt, Date().timeIntervalSince(lastFail) < Self.retryCooldown {
             return
         }
+
+        let task = Task {
+            await self.performLoad()
+        }
+        loadTask = task
+        await task.value
+        loadTask = nil
+    }
+
+    private func performLoad() async {
+        if loaded { return }
 
         var staleDiskMap: [String: String]?
         if let data = try? Data(contentsOf: cacheFileURL),

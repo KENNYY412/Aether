@@ -63,21 +63,40 @@ struct SettingsView: View {
 
                 // Appearance & Personalization
                 Section("Оформление и Главная") {
-                    Picker("Визуализация Моей волны", selection: $settings.waveVisualStyle) {
-                        ForEach(YMWaveVisualStyle.allCases) { style in
-                            Text(style.title).tag(style)
-                        }
-                    }
-                    .foregroundStyle(Theme.foreground)
-                    .listRowBackground(Theme.surface)
+                    NavigationLink {
+                        AppearanceSettingsView()
+                            .environmentObject(appState)
+                            .environmentObject(player)
+                            .environmentObject(settings)
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                Circle()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [settings.accentColor, Color(hex: settings.accentTheme.secondaryColorHex)],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                    .frame(width: 30, height: 30)
+                                Image(systemName: settings.accentTheme.isDualTone ? "circle.lefthalf.filled" : "paintpalette.fill")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(settings.accentForegroundColor)
+                            }
 
-                    Picker("Акцентный цвет", selection: $settings.accentTheme) {
-                        ForEach(YMAccentTheme.allCases) { theme in
-                            Text(theme.title).tag(theme)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Стили, Инь и Янь, фон и размытие")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Theme.foreground)
+                                Text("\(settings.accentTheme.title) · \(settings.backgroundMode.title)")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.foregroundDim)
+                            }
                         }
+                        .padding(.vertical, 2)
                     }
-                    .foregroundStyle(Theme.foreground)
-                    .listRowBackground(Theme.surface)
+                    .listRowBackground(settings.surfaceFill)
 
                     Toggle(isOn: $settings.showPlayerMiniLyrics) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -89,7 +108,7 @@ struct SettingsView: View {
                         }
                     }
                     .tint(settings.accentColor)
-                    .listRowBackground(Theme.surface)
+                    .listRowBackground(settings.surfaceFill)
 
                     Button {
                         showCustomizeHome = true
@@ -103,7 +122,7 @@ struct SettingsView: View {
                                 .foregroundStyle(Theme.foregroundFaint)
                         }
                     }
-                    .listRowBackground(Theme.surface)
+                    .listRowBackground(settings.surfaceFill)
                 }
 
                 // Playback & Audio Quality
@@ -392,7 +411,7 @@ struct SettingsView: View {
             }
             .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.interactively)
-            .background(Theme.background.ignoresSafeArea())
+            .aetherBackground()
             .navigationTitle("Настройки")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

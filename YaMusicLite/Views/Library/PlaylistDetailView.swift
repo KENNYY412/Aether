@@ -91,7 +91,8 @@ struct PlaylistDetailView: View {
                         .buttonStyle(.plain)
                         .disabled(filteredTracks.isEmpty)
 
-                        let allDownloaded = !filteredTracks.isEmpty && filteredTracks.allSatisfy { !$0.available && !$0.isExternal || appState.isDownloaded($0) }
+                        let eligible = filteredTracks.filter { $0.available || $0.isExternal }
+                        let allDownloaded = !eligible.isEmpty && eligible.allSatisfy { appState.isDownloaded($0) }
                         Button {
                             appState.startBatchDownload(filteredTracks, label: displayTitle)
                         } label: {
@@ -114,10 +115,18 @@ struct PlaylistDetailView: View {
                         .tint(settings.accentColor)
                         .padding(.top, 32)
                 } else if let errorMessage {
-                    Text(errorMessage)
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.danger)
-                        .padding(.top, 24)
+                    VStack(spacing: 12) {
+                        Text(errorMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.danger)
+                            .multilineTextAlignment(.center)
+                        Button("Повторить") {
+                            Task { await load() }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(settings.accentColor)
+                    }
+                    .padding(.top, 24)
                 } else if tracks.isEmpty {
                     Text("Плейлист пуст")
                         .font(.subheadline)
@@ -144,6 +153,12 @@ struct PlaylistDetailView: View {
                         .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSmall, style: .continuous))
                     }
 
+                    if filteredTracks.isEmpty {
+                        Text("По запросу «\(filterText)» ничего не найдено")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.foregroundDim)
+                            .padding(.top, 24)
+                    } else {
                     LazyVStack(spacing: 2) {
                         ForEach(Array(filteredTracks.enumerated()), id: \.offset) { idx, track in
                             TrackRowView(
@@ -162,10 +177,17 @@ struct PlaylistDetailView: View {
                                     isRemovingTrack = true
                                     Task {
                                         defer { isRemovingTrack = false }
-                                        if let origIdx = tracks.firstIndex(where: { $0.id == track.id }) {
+                                        let targetIdx: Int?
+                                        if filterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                           idx < tracks.count, tracks[idx].id == track.id {
+                                            targetIdx = idx
+                                        } else {
+                                            targetIdx = tracks.firstIndex(where: { $0.id == track.id })
+                                        }
+                                        if let origIdx = targetIdx {
                                             let ok = await appState.removeTrackFromPlaylist(playlist, at: origIdx)
-                                            if ok, let removeIdx = tracks.firstIndex(where: { $0.id == track.id }) {
-                                                tracks.remove(at: removeIdx)
+                                            if ok, origIdx < tracks.count, tracks[origIdx].id == track.id {
+                                                tracks.remove(at: origIdx)
                                             }
                                         }
                                     }
@@ -173,12 +195,16 @@ struct PlaylistDetailView: View {
                             )
                         }
                     }
+                    }
                 }
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 24)
         }
-        .background(Theme.background.ignoresSafeArea())
+        .refreshable {
+            await load()
+        }
+        .aetherBackground()
         .navigationTitle(displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
