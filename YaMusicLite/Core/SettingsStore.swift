@@ -239,7 +239,7 @@ final class SettingsStore: ObservableObject {
         self.hasCompletedOnboarding = defaults.bool(forKey: Keys.hasCompletedOnboarding)
 
         let bgModeRaw = defaults.string(forKey: Keys.backgroundMode) ?? AppBackgroundMode.oled.rawValue
-        self.backgroundMode = AppBackgroundMode(rawValue: bgModeRaw) ?? .oled
+        var resolvedBgMode = AppBackgroundMode(rawValue: bgModeRaw) ?? .oled
 
         let bgPresetRaw = defaults.string(forKey: Keys.backgroundPreset) ?? AppBackgroundPreset.yinYang.rawValue
         self.backgroundPreset = AppBackgroundPreset(rawValue: bgPresetRaw) ?? .yinYang
@@ -261,10 +261,11 @@ final class SettingsStore: ObservableObject {
             self.customBackgroundImage = loadedImg
         } else {
             self.customBackgroundImage = nil
-            if self.backgroundMode == .photo {
-                self.backgroundMode = .oled
+            if resolvedBgMode == .photo {
+                resolvedBgMode = .oled
             }
         }
+        self.backgroundMode = resolvedBgMode
 
         let restored = Self.loadGeniusTokenFromAnyStore(defaults: defaults)
         if let restored, !restored.isEmpty {
