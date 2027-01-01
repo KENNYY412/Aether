@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import UIKit
 import WebKit
+import WidgetKit
 
 enum MainTab: Hashable {
     case home
@@ -37,6 +38,8 @@ enum AppRoute: Hashable {
 
 @MainActor
 final class AppState: ObservableObject {
+    static let shared = AppState()
+
     @Published var isAuthenticated: Bool = false
     @Published var isCheckingSession: Bool = true
     @Published var profile: YMUserProfile?
@@ -115,6 +118,10 @@ final class AppState: ObservableObject {
     // Toast notification
     @Published var toastMessage: String?
     private var toastTask: Task<Void, Never>?
+    private var widgetSyncTask: Task<Void, Never>?
+    private var lastSyncedWidgetArtworkTrackId: String?
+    private var lastSyncedWidgetFingerprint: String?
+    private var pendingDeepLinkURL: URL?
     private var waveUpdateGeneration: UInt64 = 0
 
     let api: YandexAPIClient
@@ -166,6 +173,23 @@ final class AppState: ObservableObject {
         self.player.isTrackLikedProvider = { [weak self] track in
             self?.isLiked(track) ?? false
         }
+        self.player.onWidgetStateChanged = { [weak self] artwork in
+            self?.scheduleWidgetSync(artworkImage: artwork)
+        }
+
+        // Register in-process iOS 17+ Widget AppIntent bridge
+        AetherPlaybackBridge.shared.handler = { [weak self] rawCommand in
+            guard let self else { return }
+            await self.handleWidgetCommand(rawCommand)
+        }
+
+        // Keep widget accent colors synced whenever theme changes
+        self.settings.$accentTheme
+            .dropFirst()
+            .sink { [weak self] _ in
+                self?.scheduleWidgetSync()
+            }
+            .store(in: &cancellables)
 
         // Forward player error messages to toast
         self.player.$errorMessage
@@ -174,6 +198,9 @@ final class AppState: ObservableObject {
                 self?.showToast(msg)
             }
             .store(in: &cancellables)
+
+        // Sync restored session state to Home Screen Widget immediately
+        scheduleWidgetSync()
     }
 
     // MARK: - Auth Lifecycle
@@ -191,6 +218,7 @@ final class AppState: ObservableObject {
         if profile != nil {
             isAuthenticated = true
             isCheckingSession = false
+            await replayPendingDeepLinkIfAny()
         } else {
             isCheckingSession = true
         }
@@ -204,6 +232,9 @@ final class AppState: ObservableObject {
             isCheckingSession = false
             authError = nil
             await loadInitialData()
+            await replayPendingDeepLinkIfAny()
+            await consumePendingWidgetActionIfAny()
+            scheduleWidgetSync()
         } catch YMAPIError.unauthorized {
             guard await api.currentToken() == token else { return }
             player.stopAndClear()
@@ -224,6 +255,9 @@ final class AppState: ObservableObject {
             isAuthenticated = true
             isCheckingSession = false
             await loadCensorBypassList()
+            await replayPendingDeepLinkIfAny()
+            await consumePendingWidgetActionIfAny()
+            scheduleWidgetSync()
             showToast("Офлайн-режим")
         }
     }
@@ -298,6 +332,12 @@ final class AppState: ObservableObject {
         pendingShowSettings = false
         isAuthenticated = false
         selectedTab = .home
+        lastSyncedWidgetArtworkTrackId = nil
+        lastSyncedWidgetFingerprint = nil
+        pendingDeepLinkURL = nil
+        WidgetSharedStore.saveSnapshot(.placeholder)
+        WidgetSharedStore.saveArtworkImage(nil)
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     // MARK: - Data Loading
@@ -874,6 +914,7 @@ final class AppState: ObservableObject {
             PersistenceStore.saveLikedExternalTracks(likedExternalTracks)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             player.refreshRemoteLikeState()
+            scheduleWidgetSync()
             return
         }
         guard let uid = profile?.uid, uid > 0 else {
@@ -901,6 +942,7 @@ final class AppState: ObservableObject {
         let feedback = UIImpactFeedbackGenerator(style: .light)
         feedback.impactOccurred()
         player.refreshRemoteLikeState()
+        scheduleWidgetSync()
 
         do {
             try await api.setLike(uid: uid, trackId: idKey, dislike: false, remove: currentlyLiked)
@@ -999,6 +1041,200 @@ final class AppState: ObservableObject {
             PersistenceStore.saveDownloadedTracks(downloadedTracks)
         } catch {
             // Silent background auto-download failure
+        }
+    }
+
+    // MARK: - Home Screen Widget Sync & Deep Links
+
+    private func buildWidgetSnapshotAndFingerprint() -> (snapshot: WidgetPlaybackSnapshot, fingerprint: String) {
+        let track = player.currentTrack
+        let liked = track.map { isLiked($0) } ?? false
+        let recents = player.recentTracks.prefix(3).map {
+            WidgetRecentTrack(id: $0.id, title: $0.title, artist: $0.artistNames)
+        }
+        let snap = WidgetPlaybackSnapshot(
+            trackId: track?.id,
+            title: track?.title ?? (player.isWave ? player.stationName : "Моя волна"),
+            artist: track?.artistNames ?? "Нажми, чтобы включить музыку",
+            isPlaying: player.isPlaying,
+            isWave: player.isWave,
+            stationName: player.stationName,
+            isLiked: liked,
+            accentHex: settings.accentTheme.colorHex,
+            accentDarkForeground: settings.accentTheme.usesDarkForeground,
+            isYinYang: settings.accentTheme.isDualTone,
+            updatedAt: Date(),
+            recentTracks: recents
+        )
+        let recentKey = recents.map(\.id).joined(separator: ",")
+        let fp = "\(snap.trackId ?? "")|\(snap.title)|\(snap.artist)|\(snap.isPlaying)|\(snap.isWave)|\(snap.stationName)|\(snap.isLiked)|\(snap.accentHex)|\(snap.isYinYang)|\(recentKey)"
+        return (snap, fp)
+    }
+
+    func scheduleWidgetSync(artworkImage: UIImage? = nil) {
+        let (snapshot, fingerprint) = buildWidgetSnapshotAndFingerprint()
+        let trackId = player.currentTrack?.id
+        let needsArtworkWrite = (artworkImage != nil && trackId != lastSyncedWidgetArtworkTrackId)
+            || (trackId != lastSyncedWidgetArtworkTrackId)
+        // Skip redundant WidgetCenter reloads (e.g. seek / playbackSpeed / duration drift) to preserve daily widget budget
+        if fingerprint == lastSyncedWidgetFingerprint && !needsArtworkWrite {
+            return
+        }
+
+        let coverURL = player.currentTrack?.coverURL
+
+        widgetSyncTask?.cancel()
+        widgetSyncTask = Task {
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard !Task.isCancelled else { return }
+
+            var imgToSave = artworkImage
+            if imgToSave == nil && needsArtworkWrite, let coverURL {
+                imgToSave = await ImageCache.shared.image(for: coverURL)
+            }
+            guard !Task.isCancelled else { return }
+
+            let writeArtwork = needsArtworkWrite && (imgToSave != nil || coverURL == nil)
+            await Task.detached(priority: .utility) {
+                WidgetSharedStore.saveSnapshot(snapshot)
+                if writeArtwork {
+                    WidgetSharedStore.saveArtworkImage(imgToSave)
+                }
+            }.value
+
+            guard !Task.isCancelled else { return }
+            self.lastSyncedWidgetFingerprint = fingerprint
+            if writeArtwork {
+                self.lastSyncedWidgetArtworkTrackId = trackId
+            }
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    func handleWidgetCommand(_ rawCommand: String) async {
+        // Support headless background AudioPlaybackIntent execution even before UI bootstrap() ran
+        if !isAuthenticated {
+            if let token = KeychainStore.load(.yandexOAuthToken), !token.isEmpty {
+                await api.updateToken(token)
+            } else {
+                return
+            }
+        }
+        switch rawCommand.lowercased() {
+        case "playpause":
+            if player.currentTrack != nil {
+                player.togglePlayPause()
+            } else {
+                await player.startWave(station: YandexAPIClient.defaultStation, name: "Моя волна")
+            }
+        case "next":
+            if player.currentTrack != nil {
+                await player.next(autoFinished: false)
+            }
+        case "prev":
+            if player.currentTrack != nil {
+                await player.previous(forceTrackSwitch: true)
+            }
+        case "like":
+            if let track = player.currentTrack {
+                await toggleLike(track)
+            }
+        case "wave":
+            await player.startWave(station: YandexAPIClient.defaultStation, name: "Моя волна")
+        default:
+            break
+        }
+        await syncWidgetImmediately()
+    }
+
+    func syncWidgetImmediately() async {
+        widgetSyncTask?.cancel()
+        let (snapshot, fingerprint) = buildWidgetSnapshotAndFingerprint()
+        let trackId = player.currentTrack?.id
+        let needsArtworkWrite = trackId != lastSyncedWidgetArtworkTrackId
+        let coverURL = player.currentTrack?.coverURL
+
+        var imgToSave: UIImage? = nil
+        if needsArtworkWrite, let coverURL {
+            imgToSave = await ImageCache.shared.image(for: coverURL)
+        }
+        let writeArtwork = needsArtworkWrite && (imgToSave != nil || coverURL == nil)
+        await Task.detached(priority: .utility) {
+            WidgetSharedStore.saveSnapshot(snapshot)
+            if writeArtwork {
+                WidgetSharedStore.saveArtworkImage(imgToSave)
+            }
+        }.value
+
+        lastSyncedWidgetFingerprint = fingerprint
+        if writeArtwork {
+            lastSyncedWidgetArtworkTrackId = trackId
+        }
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    func consumePendingWidgetActionIfAny() async {
+        if let pending = WidgetSharedStore.consumePendingAction(maxAgeSeconds: 15) {
+            await handleWidgetCommand(pending)
+        }
+    }
+
+    private func replayPendingDeepLinkIfAny() async {
+        guard let pending = pendingDeepLinkURL else { return }
+        pendingDeepLinkURL = nil
+        await handleDeepLink(pending)
+    }
+
+    func handleDeepLink(_ url: URL) async {
+        guard url.scheme?.lowercased() == "aether" else { return }
+        // Queue deep link if app is still cold-bootstrapping auth
+        if !isAuthenticated {
+            if let token = KeychainStore.load(.yandexOAuthToken), !token.isEmpty {
+                pendingDeepLinkURL = url
+            }
+            return
+        }
+
+        let host = (url.host ?? "").lowercased()
+        switch host {
+        case "playpause", "next", "prev", "like", "wave":
+            await handleWidgetCommand(host)
+        case "player":
+            if player.currentTrack != nil {
+                showSettings = false
+                showFullPlayer = true
+            }
+        case "explore":
+            showSettings = false
+            showFullPlayer = false
+            selectedTab = .explore
+            resetTab(.explore)
+        case "liked":
+            showSettings = false
+            showFullPlayer = false
+            selectedTab = .library
+            resetTab(.library)
+        case "play":
+            showSettings = false
+            if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let trackId = comps.queryItems?.first(where: { $0.name == "id" })?.value,
+               !trackId.isEmpty {
+                if let idx = player.recentTracks.firstIndex(where: { $0.id == trackId || $0.baseId == trackId }) {
+                    await player.play(tracks: player.recentTracks, startIndex: idx)
+                    showFullPlayer = true
+                } else if let idx = likedTracks.firstIndex(where: { $0.id == trackId || $0.baseId == trackId }) {
+                    await player.play(tracks: likedTracks, startIndex: idx)
+                    showFullPlayer = true
+                } else if !trackId.hasPrefix("sc:") && !trackId.hasPrefix("yt:"),
+                          let fetched = try? await api.track(trackId: trackId) {
+                    await player.play(tracks: [fetched], startIndex: 0)
+                    showFullPlayer = true
+                } else {
+                    showToast("Трек не найден в истории")
+                }
+            }
+        default:
+            break
         }
     }
 

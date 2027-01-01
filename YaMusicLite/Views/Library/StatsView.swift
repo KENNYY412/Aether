@@ -6,31 +6,126 @@ struct StatsView: View {
     @ObservedObject private var stats = ListeningStatsStore.shared
     @Binding var path: NavigationPath
 
+    @State private var selectedMonthKey: String? = nil
+    @State private var didInitPeriod = false
     @State private var showResetConfirm = false
+    @State private var showRecapSheet = false
+
+    private var activeRecap: ListeningRecapSummary {
+        stats.recap(forMonthKey: selectedMonthKey)
+    }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 20) {
+                // Period picker (Current Month / Other Months / All Time)
+                if !stats.availableMonthKeys.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(stats.availableMonthKeys, id: \.self) { key in
+                                let active = selectedMonthKey == key
+                                Button {
+                                    selectedMonthKey = key
+                                } label: {
+                                    Text(stats.displayTitle(forMonthKey: key))
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(active ? settings.accentForegroundColor : Theme.foregroundDim)
+                                        .padding(.horizontal, 13)
+                                        .padding(.vertical, 7)
+                                        .background(active ? settings.accentColor : settings.surfaceFill)
+                                        .overlay(Capsule().stroke(active ? Color.clear : settings.surfaceBorder, lineWidth: 0.8))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            let allActive = selectedMonthKey == nil
+                            Button {
+                                selectedMonthKey = nil
+                            } label: {
+                                Text("Всё время")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(allActive ? settings.accentForegroundColor : Theme.foregroundDim)
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 7)
+                                    .background(allActive ? settings.accentColor : settings.surfaceFill)
+                                    .overlay(Capsule().stroke(allActive ? Color.clear : settings.surfaceBorder, lineWidth: 0.8))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                // Monthly Recap Share Card Banner
+                if !activeRecap.isEmpty {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        showRecapSheet = true
+                    } label: {
+                        HStack(spacing: 14) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(settings.accentColor.opacity(0.22))
+                                    .frame(width: 44, height: 44)
+                                Image(systemName: "sparkles.rectangle.stack.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(settings.accentColor)
+                            }
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Итоги · \(activeRecap.periodTitle)")
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(Theme.foreground)
+                                Text("Собрать вертикальную Share Card для сторис и Telegram")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.foregroundDim)
+                                    .lineLimit(2)
+                            }
+
+                            Spacer(minLength: 4)
+
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(settings.accentColor)
+                        }
+                        .padding(14)
+                        .background(
+                            LinearGradient(
+                                colors: [settings.accentColor.opacity(0.18), settings.surfaceFill],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Theme.radiusLarge, style: .continuous)
+                                .stroke(settings.accentColor.opacity(0.45), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusLarge, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 // Summary metrics
                 HStack(spacing: 10) {
                     metricCard(
                         title: "Прослушано",
-                        value: formattedDuration(stats.snapshot.totalSeconds),
+                        value: formattedDuration(activeRecap.totalSeconds),
                         icon: "clock.fill"
                     )
                     metricCard(
                         title: "Треков",
-                        value: "\(stats.snapshot.totalPlays)",
+                        value: "\(activeRecap.totalPlays)",
                         icon: "music.note"
                     )
                     metricCard(
                         title: "Артистов",
-                        value: "\(stats.playedArtistsCount)",
+                        value: "\(activeRecap.uniqueArtistsCount)",
                         icon: "person.2.fill"
                     )
                 }
 
-                if stats.topTracks.isEmpty && stats.topArtists.isEmpty {
+                if activeRecap.topTracks.isEmpty && activeRecap.topArtists.isEmpty {
                     VStack(spacing: 12) {
                         Image(systemName: "chart.bar.xaxis")
                             .font(.system(size: 40))
@@ -38,7 +133,7 @@ struct StatsView: View {
                         Text("Статистика пока пуста")
                             .font(.headline)
                             .foregroundStyle(Theme.foreground)
-                        Text("Слушай треки в Aether - здесь автоматически соберутся твои топы артистов, треков и время прослушивания.")
+                        Text("Слушай треки в Aether - здесь автоматически соберутся твои топы артистов, треков и итоги месяца.")
                             .font(.subheadline)
                             .foregroundStyle(Theme.foregroundDim)
                             .multilineTextAlignment(.center)
@@ -50,13 +145,13 @@ struct StatsView: View {
                     .clipShape(RoundedRectangle(cornerRadius: Theme.radiusLarge, style: .continuous))
                 } else {
                     // Top Artists
-                    let topArtists = Array(stats.topArtists.prefix(12))
+                    let topArtists = Array(activeRecap.topArtists.prefix(12))
                     if !topArtists.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             SectionHeaderView(title: "Топ артистов")
                             let maxPlays = max(1, topArtists.first?.plays ?? 1)
                             VStack(spacing: 8) {
-                                ForEach(Array(topArtists.enumerated()), id: \.element.id) { idx, artist in
+                                ForEach(Array(topArtists.enumerated()), id: \.element.uniqueKey) { idx, artist in
                                     Button {
                                         if !artist.id.isEmpty {
                                             path.append(AppRoute.artist(artist.id, artist.name))
@@ -108,7 +203,7 @@ struct StatsView: View {
                     }
 
                     // Top Tracks
-                    let topTracks = Array(stats.topTracks.prefix(20))
+                    let topTracks = Array(activeRecap.topTracks.prefix(20))
                     if !topTracks.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             SectionHeaderView(title: "Топ треков")
@@ -176,8 +271,25 @@ struct StatsView: View {
             .padding(.bottom, 28)
         }
         .aetherBackground()
-        .navigationTitle("Статистика")
+        .navigationTitle("Статистика и итоги")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if !didInitPeriod {
+                didInitPeriod = true
+                if stats.availableMonthKeys.contains(stats.currentMonthKey) {
+                    selectedMonthKey = stats.currentMonthKey
+                } else if let latest = stats.availableMonthKeys.first {
+                    selectedMonthKey = latest
+                } else {
+                    selectedMonthKey = nil
+                }
+            }
+        }
+        .sheet(isPresented: $showRecapSheet) {
+            RecapShareCardSheet(initialMonthKey: selectedMonthKey)
+                .environmentObject(appState)
+                .environmentObject(settings)
+        }
         .toolbar {
             if stats.snapshot.totalPlays > 0 || stats.snapshot.totalSeconds >= 5 {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -194,6 +306,7 @@ struct StatsView: View {
             Button("Отмена", role: .cancel) {}
             Button("Сбросить", role: .destructive) {
                 stats.reset()
+                selectedMonthKey = nil
                 appState.showToast("Статистика очищена")
             }
         } message: {

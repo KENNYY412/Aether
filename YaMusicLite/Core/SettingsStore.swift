@@ -32,6 +32,7 @@ final class SettingsStore: ObservableObject {
         static let backgroundPreset = "aether_background_preset_v1"
         static let backgroundBlurRadius = "aether_background_blur_v1"
         static let backgroundDimOpacity = "aether_background_dim_v1"
+        static let smartShuffleEnabled = "aether_smart_shuffle_v1"
     }
 
     @Published var audioQuality: YMAudioQuality {
@@ -93,6 +94,10 @@ final class SettingsStore: ObservableObject {
 
     @Published var preloadNextTrack: Bool {
         didSet { defaults.set(preloadNextTrack, forKey: Keys.preloadNextTrack) }
+    }
+
+    @Published var smartShuffleEnabled: Bool {
+        didSet { defaults.set(smartShuffleEnabled, forKey: Keys.smartShuffleEnabled) }
     }
 
     @Published var autoDownloadLikedTracks: Bool {
@@ -222,6 +227,12 @@ final class SettingsStore: ObservableObject {
             self.preloadNextTrack = true
         } else {
             self.preloadNextTrack = defaults.bool(forKey: Keys.preloadNextTrack)
+        }
+
+        if defaults.object(forKey: Keys.smartShuffleEnabled) == nil {
+            self.smartShuffleEnabled = true
+        } else {
+            self.smartShuffleEnabled = defaults.bool(forKey: Keys.smartShuffleEnabled)
         }
 
         self.autoDownloadLikedTracks = defaults.bool(forKey: Keys.autoDownloadLikedTracks)

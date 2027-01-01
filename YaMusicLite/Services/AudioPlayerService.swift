@@ -62,6 +62,7 @@ final class AudioPlayerService: ObservableObject {
     var onDislikeAITrack: ((YMTrack) async -> Void)?
     var onToggleLikeCurrentTrack: ((YMTrack) async -> Void)?
     var isTrackLikedProvider: ((YMTrack) -> Bool)?
+    var onWidgetStateChanged: ((UIImage?) -> Void)?
 
     private let api: YandexAPIClient
     private let streamService = YandexStreamService()
@@ -95,6 +96,8 @@ final class AudioPlayerService: ObservableObject {
     private var outgoingExternalTempFileURL: URL? = nil
     private var waveHistoryOrder: [String] = []
     private var waveHistorySet: Set<String> = []
+    private var shuffleHistoryOrder: [String] = []
+    private var shuffleHistorySet: Set<String> = []
     private var waveNeedsRefreshOnResume = false
 
     private var sleepTimerTask: Task<Void, Never>?
@@ -117,6 +120,9 @@ final class AudioPlayerService: ObservableObject {
         let savedWaveHistory = PersistenceStore.loadWaveHistory()
         self.waveHistoryOrder = savedWaveHistory
         self.waveHistorySet = Set(savedWaveHistory)
+        let savedShuffleHistory = PersistenceStore.loadShuffleHistory()
+        self.shuffleHistoryOrder = savedShuffleHistory
+        self.shuffleHistorySet = Set(savedShuffleHistory)
 
         avPlayer.automaticallyWaitsToMinimizeStalling = true
         configureAudioSession()
@@ -550,9 +556,8 @@ final class AudioPlayerService: ObservableObject {
 
         if isShuffle {
             let chosen = valid[clampedIndex]
-            var rest = valid.enumerated().filter { $0.offset != clampedIndex }.map { $0.element }
-            rest.shuffle()
-            queue = [chosen] + rest
+            let rest = valid.enumerated().filter { $0.offset != clampedIndex }.map { $0.element }
+            queue = [chosen] + buildShuffledPool(rest, firstArtistKey: chosen.artists.first?.id)
             currentIndex = 0
         } else {
             queue = valid
@@ -572,9 +577,94 @@ final class AudioPlayerService: ObservableObject {
         waveBatchId = nil
         originalQueue = valid
         isShuffle = true
-        queue = valid.shuffled()
+        queue = buildShuffledPool(valid)
         currentIndex = 0
         await loadCurrentTrack(autoplay: true, startAt: 0)
+    }
+
+    private func rememberShuffleTrack(_ track: YMTrack) {
+        let key = track.baseId
+        if shuffleHistorySet.contains(key) {
+            shuffleHistoryOrder.removeAll { $0 == key }
+        } else {
+            shuffleHistorySet.insert(key)
+        }
+        shuffleHistoryOrder.append(key)
+        if shuffleHistoryOrder.count > 180 {
+            let overflow = shuffleHistoryOrder.count - 180
+            let dropped = shuffleHistoryOrder.prefix(overflow)
+            shuffleHistoryOrder.removeFirst(overflow)
+            for id in dropped {
+                shuffleHistorySet.remove(id)
+            }
+        }
+        PersistenceStore.saveShuffleHistory(shuffleHistoryOrder)
+    }
+
+    /// Smart Anti-Repeat Shuffle: prioritizes tracks NOT played in the last ~180 listens,
+    /// orders recently played tracks oldest-first with mild jitter, and avoids back-to-back same-artist clumps.
+    private func buildShuffledPool(_ tracks: [YMTrack], firstArtistKey: String? = nil) -> [YMTrack] {
+        guard tracks.count > 1 else { return tracks }
+        guard settings.smartShuffleEnabled else {
+            return tracks.shuffled()
+        }
+
+        var fresh: [YMTrack] = []
+        var recent: [YMTrack] = []
+        fresh.reserveCapacity(tracks.count)
+
+        for track in tracks {
+            if shuffleHistorySet.contains(track.baseId) {
+                recent.append(track)
+            } else {
+                fresh.append(track)
+            }
+        }
+
+        fresh.shuffle()
+
+        // Sort recently played tracks oldest-first, then shuffle in small windows so repeats feel organic
+        if !recent.isEmpty {
+            var rankMap: [String: Int] = [:]
+            for (idx, id) in shuffleHistoryOrder.enumerated() {
+                rankMap[id] = idx
+            }
+            recent.sort { (rankMap[$0.baseId] ?? 0) < (rankMap[$1.baseId] ?? 0) }
+            let window = 6
+            var start = 0
+            while start < recent.count {
+                let end = min(start + window, recent.count)
+                if end - start > 1 {
+                    let slice = recent[start..<end].shuffled()
+                    recent.replaceSubrange(start..<end, with: slice)
+                }
+                start = end
+            }
+        }
+
+        var combined = fresh + recent
+
+        // Light anti-clumping pass so the same artist doesn't repeat back-to-back when avoidable
+        func artistKey(for track: YMTrack) -> String? {
+            guard let first = track.artists.first else { return nil }
+            if !first.id.isEmpty { return first.id }
+            let lower = first.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return lower.isEmpty ? nil : lower
+        }
+
+        var prevArtist = firstArtistKey
+        for i in 0..<combined.count {
+            let currentArtist = artistKey(for: combined[i])
+            if let pa = prevArtist, let ca = currentArtist, !ca.isEmpty, pa == ca {
+                let searchEnd = min(combined.count, i + 12)
+                if let swapIdx = ((i + 1)..<searchEnd).first(where: { artistKey(for: combined[$0]) != pa }) {
+                    combined.swapAt(i, swapIdx)
+                }
+            }
+            prevArtist = artistKey(for: combined[i])
+        }
+
+        return combined
     }
 
     func wireTrackId(for track: YMTrack) -> String {
@@ -824,9 +914,12 @@ final class AudioPlayerService: ObservableObject {
         if clearUserHistory {
             waveHistoryOrder = []
             waveHistorySet = []
+            shuffleHistoryOrder = []
+            shuffleHistorySet = []
             recentTracks = []
             PersistenceStore.clearRecentTracks()
             PersistenceStore.clearWaveHistory()
+            PersistenceStore.clearShuffleHistory()
         }
         cancelSleepTimer()
         PersistenceStore.clearSession()
@@ -918,9 +1011,24 @@ final class AudioPlayerService: ObservableObject {
         }
 
         if !queue.isEmpty && repeatMode == .all {
-            let prevIndex = currentIndex
+            let lastTrack = currentTrack
+            var revertIndex = currentIndex
+            if isShuffle && settings.smartShuffleEnabled && queue.count > 2 {
+                let lastArtist = lastTrack?.artists.first.flatMap { !$0.id.isEmpty ? $0.id : $0.name.lowercased() }
+                var reshuffled = buildShuffledPool(queue, firstArtistKey: lastArtist)
+                // Guarantee the track that just finished doesn't immediately repeat at index 0
+                if let finishedBaseId = lastTrack?.baseId,
+                   reshuffled.first?.baseId == finishedBaseId,
+                   let swapIdx = reshuffled.indices.dropFirst().first(where: { reshuffled[$0].baseId != finishedBaseId }) {
+                    reshuffled.swapAt(0, swapIdx)
+                }
+                queue = reshuffled
+                if let lt = lastTrack, let newPos = queue.firstIndex(where: { $0.id == lt.id }) {
+                    revertIndex = newPos
+                }
+            }
             currentIndex = 0
-            pendingCrossfadeRevertIndex = withCrossfade ? prevIndex : nil
+            pendingCrossfadeRevertIndex = withCrossfade ? revertIndex : nil
             await loadCurrentTrack(autoplay: true, startAt: 0, useCrossfade: withCrossfade)
             return
         }
@@ -952,9 +1060,8 @@ final class AudioPlayerService: ObservableObject {
 
         if isShuffle {
             originalQueue = queue
-            var rest = queue.enumerated().filter { $0.offset != currentIndex }.map { $0.element }
-            rest.shuffle()
-            queue = [current] + rest
+            let rest = queue.enumerated().filter { $0.offset != currentIndex }.map { $0.element }
+            queue = [current] + buildShuffledPool(rest, firstArtistKey: current.artists.first?.id)
             currentIndex = 0
         } else if !originalQueue.isEmpty {
             queue = originalQueue
@@ -1599,6 +1706,7 @@ final class AudioPlayerService: ObservableObject {
 
         isLoadingTrack = false
         recordRecentTrack(track)
+        rememberShuffleTrack(track)
         persistSession()
         updateNowPlayingInfo()
         loadArtworkForNowPlaying(track: track)
@@ -1786,6 +1894,7 @@ final class AudioPlayerService: ObservableObject {
 
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         refreshRemoteLikeState()
+        onWidgetStateChanged?(currentArtworkTrackId == track.id ? currentArtworkImage : nil)
     }
 
     private func loadArtworkForNowPlaying(track: YMTrack) {

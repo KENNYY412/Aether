@@ -64,6 +64,10 @@ enum PersistenceStore {
         baseDirectory.appendingPathComponent("wave_history.json")
     }
 
+    private static var shuffleHistoryURL: URL {
+        baseDirectory.appendingPathComponent("shuffle_history.json")
+    }
+
     static func saveSession(_ session: PersistedPlaybackSession) {
         let url = sessionURL
         ioQueue.async {
@@ -298,6 +302,33 @@ enum PersistenceStore {
 
     static func clearWaveHistory() {
         let url = waveHistoryURL
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    // MARK: - Persistent Smart Shuffle History (Anti-Repeat)
+
+    static func saveShuffleHistory(_ ids: [String]) {
+        let trimmed = Array(ids.suffix(180))
+        let url = shuffleHistoryURL
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(trimmed) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    static func loadShuffleHistory() -> [String] {
+        guard let data = try? Data(contentsOf: shuffleHistoryURL),
+              let ids = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        return ids
+    }
+
+    static func clearShuffleHistory() {
+        let url = shuffleHistoryURL
         ioQueue.async {
             try? FileManager.default.removeItem(at: url)
         }

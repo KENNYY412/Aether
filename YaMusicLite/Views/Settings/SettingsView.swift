@@ -15,6 +15,7 @@ struct SettingsView: View {
     @State private var showClearGeniusConfirm = false
     @State private var showAutoDownloadExistingAlert = false
     @State private var showCustomizeHome = false
+    @State private var showRecapShareSheet = false
     @State private var isClearingCache = false
 
     var body: some View {
@@ -159,6 +160,18 @@ struct SettingsView: View {
                             Text("Предзагрузка следующего трека")
                                 .foregroundStyle(Theme.foreground)
                             Text("Готовит следующий трек заранее для мгновенного перехода")
+                                .font(.caption)
+                                .foregroundStyle(Theme.foregroundDim)
+                        }
+                    }
+                    .tint(settings.accentColor)
+                    .listRowBackground(Theme.surface)
+
+                    Toggle(isOn: $settings.smartShuffleEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Умный шаффл (без повторов)")
+                                .foregroundStyle(Theme.foreground)
+                            Text("Помнит последние 180 треков и прокручивает весь плейлист целиком без зацикливания")
                                 .font(.caption)
                                 .foregroundStyle(Theme.foregroundDim)
                         }
@@ -385,6 +398,20 @@ struct SettingsView: View {
 
                 Section {
                     Button {
+                        showRecapShareSheet = true
+                    } label: {
+                        HStack {
+                            Label("Итоги месяца и Share Card", systemImage: "sparkles.rectangle.stack")
+                                .foregroundStyle(Theme.foreground)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(Theme.foregroundFaint)
+                        }
+                    }
+                    .listRowBackground(Theme.surface)
+
+                    Button {
                         appState.pendingShowOnboarding = true
                         dismiss()
                     } label: {
@@ -432,6 +459,11 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $showCustomizeHome) {
                 HomeCustomizeSheet()
+                    .environmentObject(settings)
+            }
+            .sheet(isPresented: $showRecapShareSheet) {
+                RecapShareCardSheet(initialMonthKey: ListeningStatsStore.shared.availableMonthKeys.first)
+                    .environmentObject(appState)
                     .environmentObject(settings)
             }
             .alert("Выйти из аккаунта?", isPresented: $showLogoutConfirm) {
