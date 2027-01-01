@@ -387,26 +387,31 @@ struct AppearanceSettingsView: View {
     }
 
     private var photoPickerSection: some View {
-        VStack(spacing: 10) {
+        let accent = settings.accentColor
+        let accentFg = settings.accentForegroundColor
+        let hasPhoto = settings.customBackgroundImage != nil
+        let importing = isImportingPhoto
+
+        return VStack(spacing: 10) {
             PhotosPicker(
                 selection: $selectedPhotoItem,
                 matching: .images,
                 photoLibrary: .shared()
             ) {
                 HStack(spacing: 10) {
-                    if isImportingPhoto {
-                        ProgressView().tint(settings.accentForegroundColor)
+                    if importing {
+                        ProgressView().tint(accentFg)
                     } else {
                         Image(systemName: "photo.on.rectangle.angled")
                             .font(.subheadline.weight(.semibold))
                     }
-                    Text(settings.customBackgroundImage == nil ? "Выбрать фото из галереи" : "Заменить фото фона")
+                    Text(hasPhoto ? "Заменить фото фона" : "Выбрать фото из галереи")
                         .font(.subheadline.weight(.semibold))
                 }
-                .foregroundStyle(settings.accentForegroundColor)
+                .foregroundStyle(accentFg)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 13)
-                .background(settings.accentColor)
+                .background(accent)
                 .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
             }
             .buttonStyle(.plain)

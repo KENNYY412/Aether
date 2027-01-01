@@ -151,7 +151,7 @@ struct LyricsSheetView: View {
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
                     Button {
-                        Task { await loadLyrics() }
+                        Task { await loadLyrics(for: activeTrack, source: lyricsSource) }
                     } label: {
                         Label("Повторить", systemImage: "arrow.clockwise")
                             .font(.subheadline.weight(.semibold))
